@@ -1,0 +1,258 @@
+export type LifecycleStatus = 'not_started' | 'in_progress' | 'delayed' | 'completed' | 'terminated';
+
+export type PipelineStage = 'vuln_scan' | 'patch_dev' | 'vuln_verify' | 'verify_done' | 'release';
+
+export interface ProjectDto {
+  id: string;
+  name: string;
+  product: string;
+  version: string;
+  status: string;
+  team: string;
+  owner: string;
+  planDueAt: string;
+  delayDays: number;
+  blockerReason: string;
+  lifecycleStatus: LifecycleStatus;
+  lastRemindedAt: string;
+  pendingTasks: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TestEnvDto {
+  name: string;
+  url: string;
+  sshUsername: string;
+  sshPassword: string;
+  remark: string;
+}
+
+export interface OwnerProjectDto extends ProjectDto {
+  description: string;
+  pipelineStage: PipelineStage;
+  stageUpdatedAt: string;
+  testEnv: TestEnvDto;
+}
+
+export interface UserDto {
+  id: number;
+  username: string;
+  isAdmin: boolean;
+}
+
+export interface Overview {
+  total: number;
+  inProgress: number;
+  todayPending: number;
+  dueSoon: number;
+}
+
+export interface StatusDistributionItem {
+  status: LifecycleStatus;
+  label: string;
+  count: number;
+  ratio: number;
+}
+
+export interface TrendPoint {
+  date: string;
+  newProjects: number;
+  completed: number;
+  delayed: number;
+  completionRate: number;
+}
+
+export interface TeamLoadItem {
+  team: string;
+  total: number;
+  inProgress: number;
+  pendingTasks: number;
+}
+
+export interface DashboardSnapshot {
+  generatedAt: string;
+  rangeDays: number;
+  overview: Overview;
+  statusDistribution: StatusDistributionItem[];
+  trend: TrendPoint[];
+  teamLoad: TeamLoadItem[];
+  delayedProjects: ProjectDto[];
+  delayedTotal: number;
+  projects: ProjectDto[];
+}
+
+export interface SeverityCounts {
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  info: number;
+}
+
+export interface ScanRecordDto {
+  id: string;
+  projectId: string;
+  fileName: string;
+  format: string;
+  fileSize: number;
+  severity: SeverityCounts;
+  totalFindings: number;
+  taskName: string;
+  target: string;
+  scanPolicy: string;
+  startedAt: string;
+  finishedAt: string;
+  duration: string;
+  hostCount: number;
+  parsedAt: string;
+  createdAt: string;
+}
+
+export interface ArtifactFileDto {
+  name: string;
+  kind: 'report' | 'patch';
+  size: number;
+  updatedAt: string;
+}
+
+export interface PatchLinkDto {
+  id: number;
+  projectId: string;
+  patchFile: string;
+  reportFile: string;
+  createdAt: string;
+}
+
+export interface ProjectVersionDto {
+  id: number;
+  projectId: string;
+  seq: number;
+  flowVersion: string;
+  action: string;
+  stage: string;
+  status: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface ProjectSessionDto {
+  id: string;
+  projectId: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+}
+
+export interface SessionMessageDto {
+  id: number;
+  sessionId: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: string;
+}
+
+export interface ProjectDetailDto {
+  project: OwnerProjectDto;
+  scans: ScanRecordDto[];
+  artifacts: {
+    reports: ArtifactFileDto[];
+    patches: ArtifactFileDto[];
+  };
+  patchLinks: PatchLinkDto[];
+  versions: ProjectVersionDto[];
+  sessions: ProjectSessionDto[];
+  connectorJobs?: ConnectorJobDto[];
+}
+
+export interface ConnectorSchemaProperty {
+  type?: string;
+  title?: string;
+  description?: string;
+  default?: unknown;
+  enum?: unknown[];
+  items?: ConnectorSchemaProperty;
+  properties?: Record<string, ConnectorSchemaProperty>;
+  required?: string[];
+  additionalProperties?: boolean;
+  format?: string;
+  examples?: unknown[];
+  'ui:placeholder'?: string;
+  'ui:widget'?: string;
+  [key: string]: unknown;
+}
+
+export interface ConnectorCapabilityDto {
+  name: string;
+  targetTypes?: string[];
+  inputs?: string[];
+  produces?: string[];
+  inputsSchema?: ConnectorSchemaProperty;
+}
+
+export interface ConnectorDto {
+  name: string;
+  slug: string;
+  version: string;
+  image: string;
+  author?: string;
+  pricingTier?: string[];
+  shortDescription?: string;
+  description?: string;
+  homepage?: string;
+  repositoryUrl?: string;
+  supportUrl?: string;
+  capabilities: ConnectorCapabilityDto[];
+  agentTool?: boolean;
+  configSchema?: ConnectorSchemaProperty;
+  resourceDefaults: {
+    cpu: string;
+    memory: string;
+    timeoutSeconds: number;
+  };
+  logo: string;
+}
+
+export interface ConnectorProfileDto {
+  id: number;
+  connectorSlug: string;
+  name: string;
+  config: Record<string, unknown>;
+  configuredSecrets: string[];
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ConnectorJobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled';
+
+export interface ConnectorJobDto {
+  id: string;
+  projectId: string;
+  connectorSlug: string;
+  profileId: number | null;
+  profileName: string;
+  inputs: Record<string, string>;
+  status: ConnectorJobStatus;
+  findingsCount: number;
+  severity: SeverityCounts;
+  error: string;
+  reportFile: string;
+  startedAt: string;
+  finishedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiStatus {
+  configured: boolean;
+  missing: string[];
+  profile: string;
+  provider: string;
+  model: string;
+  dshHomeConfigured: boolean;
+  dshBinConfigured: boolean;
+  apiKeyProvided: boolean;
+  hint?: string;
+}
