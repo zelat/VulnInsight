@@ -6,7 +6,7 @@
 
 ### 使用 Docker Compose
 
-从仓库根目录运行。需要 Docker Engine 或 Docker Desktop，以及 Docker Compose v2。构建阶段会安装 Node.js 依赖并生成应用产物。
+从仓库根目录运行。需要 Docker Engine 或 Docker Desktop，以及 Docker Compose v2 和 Buildx 插件。构建阶段会安装 Node.js 依赖并生成应用产物。
 
 ```sh
 test -f .env || cp .env.example .env
@@ -21,6 +21,19 @@ docker compose ps
 同一 Compose 文件也启动 [Nessus MCP 离线模拟容器](deploy/nessus-mcp/README.md)。该服务通过 Streamable HTTP 提供只读模拟报告。宿主机上的 Agent 使用 `http://127.0.0.1:8791/mcp`，同一 Compose 网络中的 Agent 使用 `http://nessus-mcp:8791/mcp`。容器内的 DSH 需要手动添加 MCP 地址。
 
 执行 `docker compose logs -f` 查看日志，使用 `docker compose down` 停止并保留数据卷。更新代码后重新执行 `docker compose up -d --build --wait`。
+
+#### 初始化或重置容器部署
+
+在仓库根目录运行 [init.sh](init.sh)。脚本先构建镜像，再重建并启动根目录 Compose 中的所有服务，等待健康检查通过后显示状态。
+
+```sh
+./init.sh                             # 重建镜像并启动，保留数据
+./init.sh --reset-data --no-cache       # 重置数据并禁用镜像构建缓存
+```
+
+**`--reset-data` 会删除当前 Compose 项目的数据卷**，包括数据库、账号、项目文件及 DSH 会话和设置。请先备份需要保留的数据。脚本只操作根目录 Compose 管理的资源，仓库里的 `.env` 和本机直接运行时的 `server/data` 会保留。重置后使用初始管理员账号登录，项目列表为空。
+
+如果用了自定义 `COMPOSE_PROJECT_NAME` 或端口，运行脚本时请带上部署时的同一组环境变量。
 
 ### 1. 准备本机运行依赖
 
