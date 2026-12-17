@@ -4,7 +4,25 @@
 
 ## 安装与部署
 
-### 1. 准备依赖
+### 使用 Docker Compose
+
+从仓库根目录运行。需要 Docker Engine 或 Docker Desktop，以及 Docker Compose v2。构建阶段会安装 Node.js 依赖并生成应用产物。
+
+```sh
+test -f .env || cp .env.example .env
+docker compose up -d --build --wait
+docker compose ps
+```
+
+启动前可在根目录 `.env` 设置 `SESSION_SECRET` 和 AI 模型凭据。容器使用自己的数据路径，默认将 SQLite、项目工作区和 DSH 配置保存在 Compose 的 `app-data` 卷中。首次启动使用新数据库，本机直接运行的项目数据不会自动导入。
+
+默认访问 [VulnInsight 工作台](http://127.0.0.1:3080/)，API 端口为 8787。如果本机已经运行一套，启动时可以换用其他端口，例如 `PORT=18787 DSH_WEB_PORT=13080 docker compose up -d --build --wait`。Docker 仅发布宿主机回环地址。首次登录与下文的本地部署使用同一套账号初始化规则。
+
+同一 Compose 文件也启动 [Nessus MCP 离线模拟容器](deploy/nessus-mcp/README.md)。该服务使用标准输入输出，运行时关闭网络。主应用独立运行，容器内的 DSH 不会自动注册该 MCP 服务。
+
+执行 `docker compose logs -f` 查看日志，使用 `docker compose down` 停止并保留数据卷。更新代码后重新执行 `docker compose up -d --build --wait`。
+
+### 1. 准备本机运行依赖
 
 建议在 Linux 或 Windows WSL2（Ubuntu）上运行。应用用户需要对数据目录有读写权限。
 

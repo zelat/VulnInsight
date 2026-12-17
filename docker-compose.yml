@@ -1,0 +1,69 @@
+name: vulninsight
+
+x-service-defaults: &service-defaults
+  init: true
+  restart: unless-stopped
+  stop_grace_period: 30s
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  vulninsight:
+    <<: *service-defaults
+    build:
+      context: .
+    image: vulninsight-app:local
+    environment:
+      PORT: "${PORT:-8787}"
+      DSH_WEB_PORT: "${DSH_WEB_PORT:-3080}"
+      SESSION_SECRET: "${SESSION_SECRET:-}"
+      NANOBOT_ADMIN_USERNAMES: "${NANOBOT_ADMIN_USERNAMES:-}"
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      DEEPSEEK_BASE_URL: "${DEEPSEEK_BASE_URL:-}"
+      DSH_PROFILE: "${DSH_PROFILE:-sdk}"
+      DSH_PROVIDER: "${DSH_PROVIDER:-deepseek-official}"
+      DSH_MODEL: "${DSH_MODEL:-deepseek-v4-flash}"
+      DSH_HOME: /app/server/data/dsh-sdk
+      TZ: "${TZ:-Asia/Shanghai}"
+    ports:
+      - "127.0.0.1:${DSH_WEB_PORT:-3080}:${DSH_WEB_PORT:-3080}"
+      - "127.0.0.1:${PORT:-8787}:${PORT:-8787}"
+    volumes:
+      - app-data:/app/server/data
+    healthcheck:
+      test: ["CMD", "node", "/app/deploy/app/healthcheck.mjs"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
+      start_period: 30s
+
+  nessus-mcp:
+    <<: *service-defaults
+    build:
+      context: ./deploy/nessus-mcp
+    image: vulninsight-nessus-mcp-mock:5b71a1c
+    stdin_open: true
+    network_mode: none
+    environment:
+      NESSUS_URL: ""
+      NESSUS_ACCESS_KEY: ""
+      NESSUS_SECRET_KEY: ""
+    healthcheck:
+      test: ["CMD", "node", "/app/healthcheck.mjs"]
+      interval: 30s
+      timeout: 6s
+      retries: 5
+      start_period: 15s
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,nodev
+
+volumes:
+  app-data:
