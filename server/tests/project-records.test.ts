@@ -4,23 +4,37 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Store } from '../src/db.js';
-import { seedStore } from '../src/seed.js';
+import { seedInitialAdmin } from '../src/seed.js';
 import { syncScanRecords } from '../src/workspace.js';
+import { insertTestProject } from './fixtures/project.js';
 
 test('restarting an existing installation with no projects leaves it empty', t => {
   const store = new Store(':memory:');
   t.after(() => store.close());
   store.createUser('owner', 'unused', true, new Date().toISOString());
-  assert.equal(seedStore(store).projectsSeeded, 0);
+  seedInitialAdmin(store);
+  assert.equal(store.countUsers(), 1);
   assert.equal(store.countProjects(), 0);
+});
+
+test('initialization preserves the existing administrator and projects', t => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  seedInitialAdmin(store);
+  const admin = store.findUserByUsername('admin')!;
+  const project = insertTestProject(store);
+  seedInitialAdmin(store);
+  assert.equal(store.countUsers(), 1);
+  assert.equal(store.findUserByUsername('admin')?.password_hash, admin.password_hash);
+  assert.deepEqual(store.listAllProjects().map(row => row.id), [project.id]);
 });
 
 test('project history retains distinct IDs for same-size reports with matching prefixes', t => {
   const root = mkdtempSync(join(tmpdir(), 'portal-records-'));
   const store = new Store(':memory:');
   t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
-  seedStore(store);
-  const project = store.listAllProjects()[0];
+  seedInitialAdmin(store);
+  const project = insertTestProject(store);
   const readIds = () => syncScanRecords(store, root, project).map(item => item.id).sort();
   readIds();
   const add = (suffix: string) => writeFileSync(join(root, project.id, 'reports', 'project-report-' + suffix + '.html'), '<p>demo</p>');

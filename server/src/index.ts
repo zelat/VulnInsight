@@ -5,8 +5,6 @@ initEnv();
 
 const { app, store, ai, close } = createApp({
   dbPath: defaultDbPath(),
-  seed: true,
-  seedWorkspace: true,
 });
 
 const port = serverPort();

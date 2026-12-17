@@ -1,34 +1,36 @@
-# Nessus MCP 离线模拟容器
+# Nessus MCP 模拟报告服务
 
-此配置固定到 [Nessus MCP Server 的上游提交 5b71a1c](https://github.com/Cyreslab-AI/nessus-mcp-server/tree/5b71a1cde23e4af88fd5d5465aa32b334be36f88)。容器使用上游的模拟数据，运行时关闭网络并清空 Nessus 连接变量。首次构建镜像需要访问 GitHub 和 npm。
+本服务使用 [Nessus MCP Server 的上游模拟数据](https://github.com/Cyreslab-AI/nessus-mcp-server/tree/5b71a1cde23e4af88fd5d5465aa32b334be36f88)，提供只读的 `list_scans` 和 `get_scan_results`。镜像仅包含示例数据和读取接口，无法连接真实 Nessus 或启动扫描。首次构建镜像需要访问 GitHub 和 npm。
 
-## 构建与验证
+## 启动与检查
 
-从仓库根目录执行以下命令。根目录的 Compose 配置也可以同时启动 VulnInsight 和 Nessus MCP。
+从仓库根目录执行以下命令。若要连同 VulnInsight 一起启动，可省略服务名。
 
 ```sh
-docker compose config --quiet
-docker compose build nessus-mcp
-docker compose run --rm -T --no-deps nessus-mcp node /app/healthcheck.mjs
+docker compose up -d --build --wait nessus-mcp
+curl -fsS http://127.0.0.1:8791/health
 ```
 
-验证命令完成 MCP 握手和工具列表查询。返回状态码 0 表示通过。
+## Agent 连接地址
 
-## 在宿主机的 DSH 中使用
+传输方式为 **Streamable HTTP**。
 
-在「添加 MCP 服务器」中选择「本地命令」。可执行文件填 `docker`，将下面各行依次作为参数，并替换 Compose 文件的绝对路径。
+| Agent 运行位置 | MCP 地址 |
+| --- | --- |
+| Docker 宿主机 | `http://127.0.0.1:8791/mcp` |
+| 同一 Compose 网络中的容器 | `http://nessus-mcp:8791/mcp` |
+| 另一台机器 | 先建立 SSH 转发，再使用 `http://127.0.0.1:8791/mcp` |
 
-```text
-compose
--f
-/绝对路径/VulnInsight/docker-compose.yml
-run
---rm
--T
---no-deps
-nessus-mcp
+如果宿主机端口已被占用，在根目录的 `.env` 设置 `NESSUS_MCP_PORT` 并重建服务。Compose 网络中的容器仍使用内部端口 8791。
+
+服务仅发布到宿主机回环地址。远程 Agent 可以在它所在的机器执行以下命令，用实际服务器地址替换示例地址，并保持 SSH 会话运行。
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8791:127.0.0.1:8791 user@your-server
 ```
 
-DSH 每次连接时按需启动容器，使用标准输入输出交换 MCP 消息。容器无需提前启动，也无需设置环境变量或填写 HTTP 地址。运行 DSH 的本机账户需能调用 Docker。
+仍需使用标准输入输出的本机客户端，可以将以下命令配置为 MCP 本地命令。启动前先构建镜像。
 
-VulnInsight 主应用容器没有挂载 Docker 套接字。上面的命令适用于运行在宿主机上的 DSH。
+```sh
+docker compose -f /绝对路径/VulnInsight/docker-compose.yml run --rm -T --no-deps nessus-mcp node /app/server.mjs --stdio
+```

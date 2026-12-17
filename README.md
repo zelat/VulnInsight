@@ -14,11 +14,11 @@ docker compose up -d --build --wait
 docker compose ps
 ```
 
-启动前可在根目录 `.env` 设置 `SESSION_SECRET` 和 AI 模型凭据。容器使用自己的数据路径，默认将 SQLite、项目工作区和 DSH 配置保存在 Compose 的 `app-data` 卷中。首次启动使用新数据库，本机直接运行的项目数据不会自动导入。
+启动前可在根目录 `.env` 设置 `SESSION_SECRET` 和 AI 模型凭据。容器使用自己的数据路径，默认将 SQLite、项目工作区和 DSH 配置保存在 Compose 的 `app-data` 卷中。首次启动使用新数据库，项目列表为空。本机直接运行的项目数据不会自动导入。
 
 默认访问 [VulnInsight 工作台](http://127.0.0.1:3080/)，API 端口为 8787。如果本机已经运行一套，启动时可以换用其他端口，例如 `PORT=18787 DSH_WEB_PORT=13080 docker compose up -d --build --wait`。Docker 仅发布宿主机回环地址。首次登录与下文的本地部署使用同一套账号初始化规则。
 
-同一 Compose 文件也启动 [Nessus MCP 离线模拟容器](deploy/nessus-mcp/README.md)。该服务使用标准输入输出，运行时关闭网络。主应用独立运行，容器内的 DSH 不会自动注册该 MCP 服务。
+同一 Compose 文件也启动 [Nessus MCP 离线模拟容器](deploy/nessus-mcp/README.md)。该服务通过 Streamable HTTP 提供只读模拟报告。宿主机上的 Agent 使用 `http://127.0.0.1:8791/mcp`，同一 Compose 网络中的 Agent 使用 `http://nessus-mcp:8791/mcp`。容器内的 DSH 需要手动添加 MCP 地址。
 
 执行 `docker compose logs -f` 查看日志，使用 `docker compose down` 停止并保留数据卷。更新代码后重新执行 `docker compose up -d --build --wait`。
 
@@ -71,7 +71,7 @@ npm run build
 npm start
 ```
 
-浏览器打开 [VulnInsight 工作台](http://127.0.0.1:3080/)。全新数据库的初始账号为 `admin`，初始密码为 `Admin@12345`。首次使用该密码进入工作台时，按提示设置至少 12 位的新密码。已有数据库使用原账号和密码。普通账号登录后进入个人项目管理。
+浏览器打开 [VulnInsight 工作台](http://127.0.0.1:3080/)。全新数据库的初始账号为 `admin`，初始密码为 `Admin@12345`。首次使用该密码进入工作台时，按提示设置至少 12 位的新密码。新数据库的项目列表为空。已有数据库保留原账号和项目。普通账号登录后进入个人项目管理。
 
 在另一个终端验证 API 和工作台。默认端口下 API 健康接口返回包含 `"ok":true` 的 JSON，工作台在未登录时返回 HTTP 303 跳转到登录页。
 
@@ -106,7 +106,7 @@ ssh -N -o ExitOnForwardFailure=yes \
 
 ## 项目工作区
 
-每个项目使用独立的 UUID 目录，默认位于 `server/data/workspaces/<项目 ID>/`。相对路径配置 `WORKSPACE_ROOT` 以 `server/` 为基准。项目内 AI 协作与文件管理使用同一目录。改名不改变目录，项目同名也不会共享文件。演示项目只在首次初始化数据库时生成。
+每个项目使用独立的 UUID 目录，默认位于 `server/data/workspaces/<项目 ID>/`。相对路径配置 `WORKSPACE_ROOT` 以 `server/` 为基准。项目内 AI 协作与文件管理使用同一目录。改名不改变目录，项目同名也不会共享文件。
 
 工作台侧栏隐藏工作区列表。在「项目管理 → 项目详情 → AI 协作」中，DSH 原生对话显示在项目标签栏下方。可直接切换「项目概览」「版本列表」或当前版本。使用会话下拉框切换项目历史会话，点击「＋ 新建对话」开始新会话。
 

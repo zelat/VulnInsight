@@ -7,6 +7,7 @@ import test from 'node:test';
 import { createApp, type AppContext } from '../src/app.js';
 import { Store } from '../src/db.js';
 import { createWorkbenchContext } from '../src/project-context.js';
+import { insertTestProject } from './fixtures/project.js';
 
 const FIXED_NOW = new Date('2026-12-15T08:00:00.000Z');
 
@@ -305,9 +306,7 @@ test('project workspace resources are isolated per owner and project AI reports 
     const projectId = created.project.id;
     assert.equal(created.project.pipelineStage, 'patch_dev');
 
-    const adminProjectId = (
-      harness.ctx.store.listAllProjects().find((row) => row.user_id !== 2)!
-    ).id;
+    const adminProjectId = insertTestProject(harness.ctx.store).id;
 
     // Another user must not see, modify, delete or read a project they do not own.
     const detailForbidden = await fetch(
@@ -582,8 +581,7 @@ test('version stage migration preserves attributed releases and runs only once',
   const original = createApp({ dbPath, seed: true, workspaceRoot: dir });
   const at = FIXED_NOW.toISOString();
   const { db } = original.store;
-  const project = db.prepare('SELECT id, user_id FROM portal_projects WHERE version <> ? LIMIT 1')
-    .get('') as { id: string; user_id: number };
+  const project = insertTestProject(original.store, { version: 'v1' });
   original.store.saveProductVersion({
     id: 'next', projectId: project.id, number: 'next', description: '', createdAt: at, updatedAt: at,
     pipelineStage: 'vuln_scan', stageUpdatedAt: at,

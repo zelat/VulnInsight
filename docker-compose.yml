@@ -48,13 +48,9 @@ services:
     <<: *service-defaults
     build:
       context: ./deploy/nessus-mcp
-    image: vulninsight-nessus-mcp-mock:5b71a1c
-    stdin_open: true
-    network_mode: none
-    environment:
-      NESSUS_URL: ""
-      NESSUS_ACCESS_KEY: ""
-      NESSUS_SECRET_KEY: ""
+    image: vulninsight-nessus-mcp-mock:5b71a1c-http
+    ports:
+      - "127.0.0.1:${NESSUS_MCP_PORT:-8791}:8791"
     healthcheck:
       test: ["CMD", "node", "/app/healthcheck.mjs"]
       interval: 30s

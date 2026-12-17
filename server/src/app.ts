@@ -36,7 +36,7 @@ import {
 } from './metrics.js';
 import { buildProjectContext } from './project-context.js';
 import { projectVersions, resolveVersion, writeProductVersion } from './product-versions.js';
-import { seedDemoWorkspace, seedStore } from './seed.js';
+import { seedInitialAdmin } from './seed.js';
 import {
   LIFECYCLE_STATUSES,
   LIFECYCLE_LABELS,
@@ -91,7 +91,6 @@ const PROJECT_AI_SYSTEM_PROMPT = [
 export interface AppOptions {
   dbPath?: string;
   seed?: boolean;
-  seedWorkspace?: boolean;
   workspaceRoot?: string;
   aiService?: AiService;
   connectorRegistry?: ConnectorRegistry;
@@ -314,10 +313,7 @@ export function createApp(options: AppOptions = {}): AppContext {
     resolve(serverDir, process.env.WORKSPACE_ROOT?.trim() || 'data/workspaces');
   const nowFn = options.now ?? (() => new Date());
   if (options.seed !== false) {
-    const { projectsSeeded } = seedStore(store, options.now?.());
-    if (options.seedWorkspace && projectsSeeded > 0) {
-      seedDemoWorkspace(store, workspaceRoot, nowFn());
-    }
+    seedInitialAdmin(store, nowFn());
   }
 
   const ai = options.aiService ?? new AiService();

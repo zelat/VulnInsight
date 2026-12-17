@@ -11,7 +11,8 @@ WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /app/package.json /app/LICENSE ./
 COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/build ./build
-COPY healthcheck.mjs ./
+COPY --from=build /app/build/mock-data.js ./mock-data.mjs
+COPY server.mjs healthcheck.mjs ./
 USER node
-CMD ["node", "build/index.js"]
+EXPOSE 8791
+CMD ["node", "server.mjs"]

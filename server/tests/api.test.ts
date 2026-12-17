@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createApp, type AppContext } from '../src/app.js';
+import { insertTestProject } from './fixtures/project.js';
 
 const FIXED_NOW = new Date('2026-12-15T08:00:00.000Z');
 
@@ -50,6 +51,21 @@ async function login(baseUrl: string, username: string, password: string) {
   return { status: response.status, data };
 }
 
+test('first startup creates an administrator and leaves the project list empty', async t => {
+  const harness = await startHarness();
+  t.after(harness.close);
+  const admin = await login(harness.baseUrl, 'admin', 'Admin@12345');
+  assert.equal(admin.status, 200);
+  assert.equal(admin.data.user?.isAdmin, true);
+  const headers = { Authorization: `Bearer ${admin.data.token}` };
+  const list = await fetch(harness.baseUrl + '/api/user/projects', { headers });
+  assert.equal(list.status, 200);
+  assert.deepEqual((await list.json()).projects, []);
+  const dashboard = await fetch(harness.baseUrl + '/api/admin/projects/dashboard', { headers });
+  assert.equal(dashboard.status, 200);
+  assert.equal((await dashboard.json()).overview.total, 0);
+});
+
 test('dashboard endpoint requires admin auth, honors range, and sanitizes payload', async () => {
   const harness = await startHarness();
   try {
@@ -61,6 +77,7 @@ test('dashboard endpoint requires admin auth, honors range, and sanitizes payloa
     assert.equal(admin.data.user?.isAdmin, true);
     const token = admin.data.token!;
 
+    insertTestProject(harness.ctx.store);
     // Seed a sensitive value to confirm the DTO whitelist never leaks it.
     harness.ctx.store.db
       .prepare('UPDATE portal_projects SET test_env_url = ?, ssh_username = ?, ssh_password = ?')
@@ -94,8 +111,8 @@ test('dashboard endpoint requires admin auth, honors range, and sanitizes payloa
     };
     assert.equal(snapshot.generatedAt, FIXED_NOW.toISOString());
     assert.equal(snapshot.rangeDays, 30);
-    assert.equal(snapshot.overview.total, 128);
-    assert.equal(snapshot.projects.length, 128);
+    assert.equal(snapshot.overview.total, 1);
+    assert.equal(snapshot.projects.length, 1);
     assert.equal(snapshot.statusDistribution.length, 5);
     assert.equal(snapshot.trend.length, 30);
     assert.equal(snapshot.trend.at(-1)!.date, '2026-12-15');
@@ -161,6 +178,7 @@ test('normal users are forbidden from admin endpoints', async () => {
 test('remind requires bearer auth, updates lastRemindedAt, and validates id', async () => {
   const harness = await startHarness();
   try {
+    insertTestProject(harness.ctx.store, { planDueAt: '2026-12-10', lifecycleStatus: 'delayed' });
     const admin = await login(harness.baseUrl, 'admin', 'Admin@12345');
     const token = admin.data.token!;
 
@@ -259,7 +277,7 @@ test('user project create/update supports new fields and completion timestamp', 
         headers: { Authorization: `Bearer ${token}` },
       })
     ).json()) as { overview: { total: number } };
-    assert.equal(dashboard.overview.total, 129);
+    assert.equal(dashboard.overview.total, 1);
   } finally {
     await harness.close();
   }
