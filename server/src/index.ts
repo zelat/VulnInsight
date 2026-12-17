@@ -10,7 +10,7 @@ const { app, store, ai, close } = createApp({
 });
 
 const port = serverPort();
-const server = app.listen(port, () => {
+const server = app.listen(port, '127.0.0.1', () => {
   console.log(`[vulnsight] API server ready at http://localhost:${port}`);
   console.log(`[vulnsight] SQLite database: ${defaultDbPath()}`);
   const status = ai.status();

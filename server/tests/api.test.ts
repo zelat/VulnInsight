@@ -141,6 +141,12 @@ test('normal users are forbidden from admin endpoints', async () => {
       headers: { Authorization: `Bearer ${body.token}` },
     });
     assert.equal(dashboard.status, 403);
+    for (const method of ['GET', 'POST']) {
+      const settings = await fetch(harness.baseUrl + '/api/admin/harness', {
+        method, headers: { Authorization: 'Bearer ' + body.token },
+      });
+      assert.equal(settings.status, 403);
+    }
 
     const remind = await fetch(`${harness.baseUrl}/api/admin/projects/remind?id=whatever`, {
       method: 'POST',
@@ -291,6 +297,79 @@ test('AI endpoints report missing DSH configuration and reject chat with 503', a
   } finally {
     if (previousHome === undefined) delete process.env.DSH_HOME;
     else process.env.DSH_HOME = previousHome;
+    await harness.close();
+  }
+});
+
+test('personal connector inventory is isolated and rejects stale revisions', async () => {
+  const harness = await startHarness();
+  try {
+    const url = harness.baseUrl + '/api/user/connectors/inventory';
+    async function register(username: string) {
+      const result = await fetch(harness.baseUrl + '/api/auth/register', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password: 'pass1234' }),
+      });
+      assert.equal(result.status, 201);
+      return ((await result.json()) as { token: string }).token;
+    }
+    const first = await register('inventoryfirst');
+    const second = await register('inventorysecond');
+    const save = (token: string, revision: number, label: string) => fetch(url, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        slug: 'nessus', kind: 'mcp', owner: 'team', status: 'unknown', version: '', label, revision,
+      }),
+    });
+    const one = await save(first, 0, 'A');
+    assert.equal(one.status, 200);
+    const { history } = await one.json() as { history: { id: number }[] };
+    assert.equal((await save(first, 0, 'outdated')).status, 409);
+    assert.equal((await save(first, history[0].id, 'B')).status, 200);
+    const other = await save(second, 0, 'C');
+    assert.equal(other.status, 200);
+    const otherData = await other.json() as { history: { label: string }[] };
+    assert.deepEqual(otherData.history.map(row => row.label), ['C']);
+    const response = await fetch(harness.baseUrl + '/api/user/connectors/catalog', {
+      headers: { Authorization: 'Bearer ' + first },
+    });
+    const catalog = await response.json() as { entries: { slug: string; history: { label: string }[] }[] };
+    assert.deepEqual(catalog.entries.find(row => row.slug === 'nessus')?.history.map(row => row.label), ['B', 'A']);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('workbench login rotates the demo password and logout revokes the browser session', async () => {
+  const harness = await startHarness();
+  try {
+    const submit = (body: object, path = 'login') => fetch(harness.baseUrl + '/api/auth/' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const admin = { username: 'admin', password: 'Admin@12345', workbench: true };
+    const member = { username: 'member', password: 'test-password', workbench: true };
+    const registered = await submit(member, 'register');
+    assert.equal(registered.status, 201);
+    const ordinary = await submit(member);
+    assert.equal(ordinary.status, 200);
+    assert.equal((await ordinary.json() as {workbenchPort?: number}).workbenchPort, undefined);
+    const initial = await submit(admin);
+    assert.equal(initial.status, 428);
+    const changed = await submit({ ...admin, newPassword: 'temporary-test-1234' });
+    assert.equal(changed.status, 200);
+    assert.equal((await submit(admin)).status, 401);
+    const cookies = changed.headers.getSetCookie().filter(line => !line.includes('=;'));
+    assert.ok(cookies.some(line => line.startsWith('vi_workbench=') && line.includes('HttpOnly')));
+    const cookie = cookies.map(line => line.split(';')[0]).join('; ');
+    const {token} = await changed.json() as {token: string};
+    const headers = { cookie, Authorization: 'Bearer ' + token };
+    const me = () => fetch(harness.baseUrl + '/api/user/me', { headers });
+    assert.equal((await me()).status, 200);
+    await fetch(harness.baseUrl + '/api/auth/logout', { method: 'POST', headers });
+    assert.equal((await me()).status, 401);
+    assert.equal(harness.ctx.store.db.prepare('SELECT COUNT(*) AS n FROM portal_sessions WHERE workbench_hash IS NOT NULL').get()?.n, 0);
+  } finally {
     await harness.close();
   }
 });

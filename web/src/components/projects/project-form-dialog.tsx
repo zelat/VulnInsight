@@ -18,6 +18,7 @@ import { Input, Select, Textarea } from '../ui/input';
 
 interface ProjectFormDialogProps {
   open: boolean;
+  focusEnvironment?: boolean;
   project?: OwnerProjectDto | null;
   onClose: () => void;
   onSaved: (project: OwnerProjectDto) => void | Promise<void>;
@@ -27,7 +28,6 @@ interface ProjectFormDialogProps {
 interface FormState {
   name: string;
   product: string;
-  version: string;
   status: string;
   lifecycleStatus: string;
   team: string;
@@ -47,7 +47,6 @@ interface FormState {
 const EMPTY_FORM: FormState = {
   name: '',
   product: '',
-  version: '',
   status: 'in_progress',
   lifecycleStatus: 'in_progress',
   team: '',
@@ -68,7 +67,6 @@ function formFromProject(project: OwnerProjectDto): FormState {
   return {
     name: project.name,
     product: project.product,
-    version: project.version,
     status: project.status,
     lifecycleStatus: project.lifecycleStatus,
     team: project.team,
@@ -88,6 +86,7 @@ function formFromProject(project: OwnerProjectDto): FormState {
 
 export function ProjectFormDialog({
   open,
+  focusEnvironment = false,
   project,
   onClose,
   onSaved,
@@ -125,13 +124,12 @@ export function ProjectFormDialog({
     const payload: ProjectWritePayload = {
       name,
       product: form.product.trim(),
-      version: form.version.trim(),
       status: form.status,
       lifecycleStatus: form.lifecycleStatus,
       team: form.team.trim(),
       owner: form.owner.trim(),
       planDueAt: form.planDueAt.trim(),
-      pendingTasks: Math.round(pending),
+      ...(isEdit ? { pendingTasks: Math.round(pending) } : {}),
       pipelineStage: form.pipelineStage,
       description: form.description.trim(),
       blockerReason: form.blockerReason.trim(),
@@ -165,7 +163,7 @@ export function ProjectFormDialog({
       description={
         isEdit
           ? '更新项目基础信息、流程阶段与测试环境配置。'
-          : '创建项目后将自动初始化项目工作区（reports/ 与 patches/）。'
+          : '项目创建后，请在项目详情中新建版本，按版本管理记录和交付产物。'
       }
       footer={
         <>
@@ -205,14 +203,6 @@ export function ProjectFormDialog({
                 maxLength={100}
               />
             </Field>
-            <Field label="版本">
-              <Input
-                value={form.version}
-                onChange={(event) => update('version', event.target.value)}
-                placeholder="例如：v2.1"
-                maxLength={50}
-              />
-            </Field>
             <Field label="负责团队">
               <Input
                 value={form.team}
@@ -236,15 +226,17 @@ export function ProjectFormDialog({
                 onChange={(event) => update('planDueAt', event.target.value)}
               />
             </Field>
-            <Field label="待处理任务量">
-              <Input
-                type="number"
-                min={0}
-                max={100000}
-                value={form.pendingTasks}
-                onChange={(event) => update('pendingTasks', event.target.value)}
-              />
-            </Field>
+            {isEdit && (
+              <Field label="待处理任务量" className="sm:col-span-2">
+                <Input
+                  type="number"
+                  min={0}
+                  max={100000}
+                  value={form.pendingTasks}
+                  onChange={(event) => update('pendingTasks', event.target.value)}
+                />
+              </Field>
+            )}
             <Field label="项目状态">
               <Select value={form.status} onChange={(event) => update('status', event.target.value)}>
                 {PROJECT_STATUS_OPTIONS.map((item) => (
@@ -299,10 +291,11 @@ export function ProjectFormDialog({
           </div>
         </FormSection>
 
-        <FormSection title="测试环境" description="仅项目负责人可见，不会出现在管理员看板聚合数据中。">
+        <FormSection title="测试环境" description="使用 AI 协作时，环境地址、SSH 用户名和明文密码会发送给当前模型，并保存在 DSH 会话历史中。">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="环境名称">
               <Input
+                autoFocus={focusEnvironment}
                 value={form.envName}
                 onChange={(event) => update('envName', event.target.value)}
                 placeholder="例如：预发测试环境"
@@ -313,7 +306,7 @@ export function ProjectFormDialog({
               <Input
                 value={form.envUrl}
                 onChange={(event) => update('envUrl', event.target.value)}
-                placeholder="https://env.example.internal"
+                placeholder="192.0.2.10 或 https://env.example.internal"
                 maxLength={500}
               />
             </Field>
@@ -331,7 +324,7 @@ export function ProjectFormDialog({
                 type="password"
                 value={form.sshPassword}
                 onChange={(event) => update('sshPassword', event.target.value)}
-                placeholder="仅负责人可见"
+                placeholder="请输入 SSH 密码"
                 maxLength={500}
                 autoComplete="new-password"
               />

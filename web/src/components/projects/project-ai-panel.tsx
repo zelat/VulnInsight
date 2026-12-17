@@ -26,7 +26,9 @@ interface LocalMessage {
 }
 
 interface ProjectAiPanelProps {
+  visible: boolean;
   projectId: string;
+  versionId: string;
   projectName: string;
   sessions: ProjectSessionDto[];
   onReloadSessions: () => Promise<void>;
@@ -44,7 +46,9 @@ function newLocalId(): string {
 }
 
 export function ProjectAiPanel({
+  visible,
   projectId,
+  versionId,
   projectName,
   sessions,
   onReloadSessions,
@@ -113,8 +117,8 @@ export function ProjectAiPanel({
 
   useEffect(() => {
     const element = listRef.current;
-    if (element) element.scrollTop = element.scrollHeight;
-  }, [messages, pendingId]);
+    if (visible && element) element.scrollTop = element.scrollHeight;
+  }, [visible, messages, pendingId]);
 
   const configured = Boolean(status?.configured);
 
@@ -151,7 +155,7 @@ export function ProjectAiPanel({
             message.id === assistantId ? { ...message, content: streamed } : message,
           ),
         );
-      });
+      }, versionId);
       const finalText = result.reply || streamed || '（模型未返回内容）';
       setMessages((current) =>
         current.map((message) =>
@@ -186,19 +190,19 @@ export function ProjectAiPanel({
     <section className="rounded-xl border border-border bg-card text-card-foreground shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-4">
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="flex shrink-0 h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
               <Sparkles className="h-4 w-4" />
             </span>
-            <h2 className="text-sm font-semibold tracking-tight">AI 协作会话</h2>
+            <h2 className="text-sm font-semibold tracking-tight">项目会话</h2>
             {status?.configured && (
-              <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+              <span className="break-all rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                 {status.provider}/{status.model}
               </span>
             )}
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            在当前项目工作区中与 AI 协作，自动注入项目上下文；会话按项目归档，可随时回看历史记录。
+            对话自动关联当前项目，历史记录按项目保存。
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={startNewChat} disabled={sending}>
@@ -260,7 +264,7 @@ export function ProjectAiPanel({
           <div className="max-h-[220px] space-y-1 overflow-y-auto px-2.5 pb-3 lg:max-h-[440px]">
             {sessions.length === 0 ? (
               <div className="px-1.5 py-3 text-xs leading-relaxed text-muted-foreground">
-                还没有会话，直接在右侧输入问题开始与 AI 协作。
+                还没有会话，输入问题开始与 AI 协作。
               </div>
             ) : (
               sessions.map((session) => (
@@ -297,8 +301,8 @@ export function ProjectAiPanel({
           </div>
         </aside>
 
-        <div className="flex min-h-0 flex-col">
-          <div ref={listRef} className="min-h-[240px] flex-1 space-y-3 overflow-y-auto p-4">
+        <div className="flex min-w-0 flex-col">
+          <div ref={listRef} className="h-[clamp(240px,42dvh,520px)] space-y-3 overflow-y-auto p-4">
             {messagesLoading ? (
               <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

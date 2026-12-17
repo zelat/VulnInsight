@@ -1,18 +1,22 @@
 import { useState, type FormEvent } from 'react';
-import { ShieldCheck, Sparkles } from 'lucide-react';
-import { login, register } from '../lib/api';
+import { ShieldCheck } from 'lucide-react';
+import { ApiError, login, register } from '../lib/api';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import type { UserDto } from '../lib/types';
 
 interface LoginPageProps {
+  workbench?: boolean;
   onSuccess: (user: UserDto) => void;
 }
 
-export function LoginPage({ onSuccess }: LoginPageProps) {
+export function LoginPage({ onSuccess, workbench = false }: LoginPageProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [reset, setReset] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmation, setConfirmation] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -24,25 +28,28 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
       setError('请输入用户名和密码');
       return;
     }
+    if (reset && (newPassword.trim().length < 12 || newPassword !== confirmation)) {
+      setError('请输入至少 12 位的新密码，并确认两次输入一致。');
+      return;
+    }
     setSubmitting(true);
     try {
       const result =
         mode === 'login'
-          ? await login(username.trim(), password)
+          ? await login(username.trim(), password, workbench, reset ? newPassword : undefined)
           : await register(username.trim(), password);
+      if (workbench && result.workbenchPort) {
+        window.location.replace('http://127.0.0.1:' + result.workbenchPort + '/');
+        return;
+      }
+      if (workbench) window.history.replaceState(null, '', '/#/projects');
       onSuccess(result.user);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 428) setReset(true);
       setError(err instanceof Error ? err.message : '操作失败，请稍后重试');
     } finally {
       setSubmitting(false);
     }
-  };
-
-  const fillDemo = () => {
-    setMode('login');
-    setUsername('admin');
-    setPassword('Admin@12345');
-    setError(null);
   };
 
   return (
@@ -52,9 +59,9 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-lg shadow-primary/20">
             <ShieldCheck className="h-6 w-6" />
           </div>
-          <h1 className="mt-4 text-xl font-semibold tracking-tight">VulnSight</h1>
+          <h1 className="mt-4 text-xl font-semibold tracking-tight">VulnInsight</h1>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            项目监控看板 · 统一掌握项目状态与延期风险
+            {workbench ? '使用项目账号登录工作台' : '项目监控看板 · 统一掌握项目状态与延期风险'}
           </p>
         </div>
 
@@ -66,6 +73,9 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
                 type="button"
                 onClick={() => {
                   setMode(item);
+                  setReset(false);
+                  setNewPassword('');
+                  setConfirmation('');
                   setError(null);
                 }}
                 className={`h-8 flex-1 rounded-md text-xs font-medium transition-colors ${
@@ -109,6 +119,18 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
               />
             </div>
 
+            {reset && (
+              <>
+                <label className="block space-y-1.5 text-xs font-medium">新密码
+                  <Input type="password" value={newPassword} autoComplete="new-password" required
+                    placeholder="至少 12 位" onChange={e => setNewPassword(e.target.value)} />
+                </label>
+                <label className="block space-y-1.5 text-xs font-medium">确认新密码
+                  <Input type="password" value={confirmation} autoComplete="new-password" required
+                    onChange={e => setConfirmation(e.target.value)} />
+                </label>
+              </>
+            )}
             {error && (
               <div
                 role="alert"
@@ -119,38 +141,13 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
             )}
 
             <Button type="submit" className="h-9 w-full" loading={submitting}>
-              {mode === 'login' ? '登录' : '注册并登录'}
+              {reset ? '更换密码并登录' : mode === 'login' ? '登录' : '注册并登录'}
             </Button>
           </form>
 
           {mode === 'register' && (
-            <p className="mt-3 text-center text-[11px] text-muted-foreground">
-              首个注册账号将自动成为管理员
-            </p>
+            <p className="mt-3 text-center text-xs text-muted-foreground">新账号默认进入个人项目管理。</p>
           )}
-
-          <div className="mt-5 rounded-lg border border-border bg-muted/40 px-3 py-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[11px] font-medium text-foreground">演示管理员账号</div>
-                <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
-                  admin / Admin@12345
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={fillDemo}
-                className="shrink-0 rounded-md border border-border bg-card px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
-              >
-                一键填入
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div className="mt-6 flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
-          <Sparkles className="h-3 w-3" />
-          AI 助手由 DeepSeek Harness 驱动
         </div>
       </div>
     </div>

@@ -24,6 +24,7 @@ export function verifyPassword(password: string, stored: string): boolean {
 }
 
 interface TokenPayload {
+  nonce: string;
   uid: number;
   username: string;
   exp: number;
@@ -35,6 +36,7 @@ function sign(data: string, secret: string): string {
 
 export function createToken(user: Pick<UserRow, 'id' | 'username'>, secret = sessionSecret()): string {
   const payload: TokenPayload = {
+    nonce: randomBytes(24).toString('hex'),
     uid: user.id,
     username: user.username,
     exp: Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS,

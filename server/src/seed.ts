@@ -64,7 +64,7 @@ export function seedStore(store: Store, now: Date = new Date()): SeedResult {
   }
 
   let projectsSeeded = 0;
-  if (store.countProjects() === 0) {
+  if (adminSeeded && store.countProjects() === 0) {
     const rnd = mulberry32(20261215);
     const today = toUtcDate(now);
     const total = 128;

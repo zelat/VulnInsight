@@ -1,5 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { createInventoryReader } from './connectors/inventory.js';
+import { SettingsError } from './harness-settings.js';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
@@ -32,6 +34,8 @@ import {
   toPublicProject,
   toUtcDate,
 } from './metrics.js';
+import { buildProjectContext } from './project-context.js';
+import { projectVersions, resolveVersion, writeProductVersion } from './product-versions.js';
 import { seedDemoWorkspace, seedStore } from './seed.js';
 import {
   LIFECYCLE_STATUSES,
@@ -63,7 +67,6 @@ import {
   projectWorkspaceDir,
   sanitizeFileName,
   saveArtifact,
-  scanRowToDto,
   syncScanRecords,
   type ArtifactKind,
 } from './workspace.js';
@@ -81,11 +84,8 @@ const PROJECT_STATUSES = new Set([
 ]);
 
 const PROJECT_AI_SYSTEM_PROMPT = [
-  '你是「VulnSight 用户门户」内置的项目 AI 助手，服务于项目负责人。',
-  '你需要结合项目上下文与当前项目工作区，协助推进漏洞扫描、补丁制作、漏洞验证与发布交付。',
-  '当前工作目录即项目工作区：reports/ 用于存放扫描报告与报告产物，patches/ 用于存放补丁文件。',
-  '使用简体中文回答，结论先行，给出可执行步骤；不要编造上下文中不存在的数据；不要输出或泄露 SSH 密码等敏感凭据。',
-  '如果产生新的报告或补丁文件，请写入 reports/ 或 patches/ 目录，以便门户自动识别。',
+  '你是 VulnInsight 项目协作助手。请使用简体中文，根据本轮项目资料和当前项目工作区回答。',
+  '以 currentVersion 为当前版本，相关文件位置见 workspace。资料不足时明确说明，保护账号凭据。',
 ].join('\n');
 
 export interface AppOptions {
@@ -188,7 +188,8 @@ function readProjectFields(
   const product = pickString('product');
   if (product !== undefined) input.product = product.trim().slice(0, 100);
   const version = pickString('version');
-  if (version !== undefined) input.version = version.trim().slice(0, 50);
+  // Older clients may supply the initial version. Subsequent changes go through version management.
+  if (requireName && version !== undefined) input.version = version.trim().slice(0, 50);
 
   const status = pickString('status');
   if (status !== undefined) {
@@ -310,12 +311,11 @@ export function createApp(options: AppOptions = {}): AppContext {
   const store = new DatabaseStore(options.dbPath ?? ':memory:');
   const workspaceRoot =
     options.workspaceRoot ??
-    process.env.WORKSPACE_ROOT?.trim() ??
-    resolve(serverDir, 'data/workspaces');
+    resolve(serverDir, process.env.WORKSPACE_ROOT?.trim() || 'data/workspaces');
   const nowFn = options.now ?? (() => new Date());
   if (options.seed !== false) {
-    seedStore(store, options.now?.());
-    if (options.seedWorkspace) {
+    const { projectsSeeded } = seedStore(store, options.now?.());
+    if (options.seedWorkspace && projectsSeeded > 0) {
       seedDemoWorkspace(store, workspaceRoot, nowFn());
     }
   }
@@ -335,15 +335,21 @@ export function createApp(options: AppOptions = {}): AppContext {
 
   // ---- auth helpers ----
 
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  const active = store.db.prepare('SELECT 1 FROM portal_sessions WHERE token_hash = ? AND expires_at > ?');
+  function verified(token: string) {
+    return active.get(digest(token), Date.now()) ? verifyToken(token) : null;
+  }
+
   const resolveAuth = (req: Request): AuthInfo | null => {
     const bearer = bearerOf(req);
     const cookies = parseCookies(req.headers.cookie);
     const cookie = cookies[SESSION_COOKIE];
 
-    let payload = bearer ? verifyToken(bearer) : null;
+    let payload = bearer ? verified(bearer) : null;
     let viaBearer = Boolean(payload);
     if (!payload && cookie) {
-      payload = verifyToken(cookie);
+      payload = verified(cookie);
     }
     if (!payload) return null;
     const row = store.findUserById(payload.uid);
@@ -381,7 +387,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(401).json({ error: '该操作仅支持 Bearer 鉴权' });
       return;
     }
-    const payload = verifyToken(bearer);
+    const payload = verified(bearer);
     if (!payload) {
       res.status(401).json({ error: '未登录或登录已过期' });
       return;
@@ -400,8 +406,26 @@ export function createApp(options: AppOptions = {}): AppContext {
     next();
   };
 
-  const issueSession = (res: Response, row: { id: number; username: string }): string => {
+  function revoke(req: Request, res: Response) {
+    const cookies = parseCookies(req.headers.cookie);
+    const remove = store.db.prepare('DELETE FROM portal_sessions WHERE token_hash = ?');
+    for (const token of [cookies[SESSION_COOKIE], bearerOf(req)]) {
+      if (token) remove.run(digest(token));
+    }
+    if (cookies.vi_workbench) store.db.prepare('DELETE FROM portal_sessions WHERE workbench_hash = ?').run(digest(cookies.vi_workbench));
+    res.clearCookie('vi_workbench', { path: '/' });
+  }
+
+  const issueSession = (req: Request, res: Response, row: { id: number; username: string }, workbench = false): string => {
+    revoke(req, res);
     const token = createToken(row);
+    const handle = workbench ? randomBytes(32).toString('hex') : null;
+    store.db.prepare('DELETE FROM portal_sessions WHERE expires_at <= ?').run(Date.now());
+    store.db.prepare('INSERT INTO portal_sessions(token_hash, workbench_hash, user_id, expires_at) VALUES (?, ?, ?, ?)')
+      .run(digest(token), handle ? digest(handle) : null, row.id, Date.now() + SESSION_TTL_MS);
+    if (handle) res.cookie('vi_workbench', handle, {
+      httpOnly: true, sameSite: 'strict', path: '/', maxAge: SESSION_TTL_MS,
+    });
     res.cookie(SESSION_COOKIE, token, {
       httpOnly: true,
       sameSite: 'lax',
@@ -486,14 +510,22 @@ export function createApp(options: AppOptions = {}): AppContext {
     };
   };
 
-  const buildDetail = (row: ProjectRow, now: Date): ProjectDetailDto => {
-    const scans = syncScanRecords(store, workspaceRoot, row, now);
-    const artifacts = listArtifacts(workspaceRoot, row.id);
+  const versionFor = (row: ProjectRow, requested: unknown) =>
+    resolveVersion(projectVersions(store, workspaceRoot, row), requested)!;
+
+  const buildDetail = (row: ProjectRow, now: Date, requested: unknown): ProjectDetailDto => {
+    const productVersions = projectVersions(store, workspaceRoot, row);
+    const selectedVersionId = resolveVersion(productVersions, requested, false);
+    const scans = selectedVersionId ? syncScanRecords(store, workspaceRoot, row, now, selectedVersionId) : [];
+    const artifacts = selectedVersionId
+      ? listArtifacts(workspaceRoot, row.id, selectedVersionId) : { reports: [], patches: [] };
     return {
       project: ownerProjectDto(row, toUtcDate(now)),
+      productVersions,
+      selectedVersionId,
       scans,
       artifacts,
-      patchLinks: store.listPatchLinks(row.id),
+      patchLinks: selectedVersionId ? store.listPatchLinks(row.id, selectedVersionId) : [],
       versions: store.listVersions(row.id),
       sessions: store.listSessions(row.id),
       connectorJobs: store.listConnectorJobsByProject(row.id).map(jobDto),
@@ -586,45 +618,6 @@ export function createApp(options: AppOptions = {}): AppContext {
       });
   };
 
-  const buildProjectAiContext = (row: ProjectRow): string => {
-    const scans = store.listScans(row.id).map(scanRowToDto);
-    const artifacts = listArtifacts(workspaceRoot, row.id);
-    const payload = {
-      project: {
-        name: row.name,
-        product: row.product,
-        version: row.version,
-        status: row.status,
-        lifecycleStatus: row.lifecycle_status,
-        team: row.team,
-        owner: row.owner,
-        planDueAt: row.plan_due_at,
-        blockerReason: row.blocker_reason,
-        pendingTasks: Number(row.pending_tasks) || 0,
-        description: row.description || '',
-        pipelineStage: normalizePipelineStage(row.pipeline_stage || 'vuln_scan') ?? 'vuln_scan',
-        stageUpdatedAt: row.stage_updated_at || row.updated_at,
-        testEnv: {
-          name: row.env_name || '',
-          url: row.test_env_url || '',
-          sshUsername: row.ssh_username || '',
-          remark: row.env_remark || '',
-        },
-      },
-      workspace: {
-        root: projectWorkspaceDir(workspaceRoot, row.id),
-        reportsDir: 'reports/',
-        patchesDir: 'patches/',
-      },
-      scans: scans.slice(0, 10),
-      artifacts,
-      patchLinks: store.listPatchLinks(row.id),
-      versions: store.listVersions(row.id).slice(0, 10),
-      connectorJobs: store.listConnectorJobsByProject(row.id).slice(0, 10).map(jobDto),
-    };
-    return JSON.stringify(payload, null, 2);
-  };
-
   // ---- health ----
 
   app.get('/api/health', (_req, res) => {
@@ -651,7 +644,7 @@ export function createApp(options: AppOptions = {}): AppContext {
     }
     const isAdmin = store.countUsers() === 0;
     const row = store.createUser(username, hashPassword(password), isAdmin, nowFn().toISOString());
-    const token = issueSession(res, row);
+    const token = issueSession(req, res, row);
     res.status(201).json({ token, user: toUserDto(row) });
   });
 
@@ -664,11 +657,30 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(401).json({ error: '用户名或密码错误' });
       return;
     }
-    const token = issueSession(res, row);
-    res.json({ token, user: toUserDto(row) });
+    // Only an explicitly provisioned database administrator may own the DSH host.
+    const workbench = body.workbench === true && Boolean(row.is_admin);
+    if (workbench && (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '') ||
+        (req.headers.origin && !/^http:\/\/127\.0\.0\.1:\d+$/.test(req.headers.origin)))) {
+      res.status(403).json({ error: '工作台仅限本机访问' });
+      return;
+    }
+    if (row.must_change_password || (workbench && password === 'Admin@12345')) {
+      const replacement = body.newPassword;
+      if (typeof replacement !== 'string' || replacement.trim().length < 12 || replacement === password) {
+        res.status(428).json({ error: '请设置至少 12 位的新密码，且不能与当前密码相同。' });
+        return;
+      }
+      store.transaction(() => {
+        store.db.prepare('UPDATE portal_users SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(hashPassword(replacement), row.id);
+        store.db.prepare('DELETE FROM portal_sessions WHERE user_id = ?').run(row.id);
+      });
+    }
+    const token = issueSession(req, res, row, workbench);
+    res.json({ token, user: toUserDto(row), workbenchPort: workbench ? Number(process.env.DSH_WEB_PORT || 3080) : undefined });
   });
 
-  app.post('/api/auth/logout', (_req, res) => {
+  app.post('/api/auth/logout', (req, res) => {
+    revoke(req, res);
     res.clearCookie(SESSION_COOKIE, { path: '/' });
     res.json({ ok: true });
   });
@@ -683,9 +695,10 @@ export function createApp(options: AppOptions = {}): AppContext {
   app.get('/api/user/projects', requireAuth, (_req, res) => {
     const auth = res.locals.auth as AuthInfo;
     const today = toUtcDate(nowFn());
+    const versionNumbers = store.listVersionNumbers(auth.user.id);
     const projects = store
       .listProjectsByUser(auth.user.id)
-      .map((row) => ownerProjectDto(row, today));
+      .map(row => ({ ...ownerProjectDto(row, today), versionNumbers: versionNumbers.get(row.id) ?? [] }));
     res.setHeader('Cache-Control', 'no-store');
     res.json({ projects });
   });
@@ -704,39 +717,50 @@ export function createApp(options: AppOptions = {}): AppContext {
     const stage = (input.pipelineStage as PipelineStage | undefined) || 'vuln_scan';
     const completed =
       lifecycleStatus === 'completed' || status === 'patch_released' ? nowIso : null;
-    const row = store.insertProject({
-      id: randomUUID(),
-      userId: auth.user.id,
-      name: input.name!,
-      product: input.product || '',
-      version: input.version || '',
-      status,
-      team: input.team || '',
-      owner: input.owner ?? auth.user.username,
-      planDueAt: input.planDueAt || '',
-      blockerReason: input.blockerReason || '',
-      lifecycleStatus,
-      completedAt: completed,
-      pendingTasks: input.pendingTasks ?? 0,
-      description: input.description || '',
-      pipelineStage: stage,
-      stageUpdatedAt: nowIso,
-      envName: input.envName || '',
-      envUrl: input.envUrl || '',
-      sshUsername: input.sshUsername || '',
-      sshPassword: input.sshPassword || '',
-      envRemark: input.envRemark || '',
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    });
-    ensureProjectWorkspace(workspaceRoot, row.id);
-    store.addVersion(row.id, auth.user.id, {
-      action: 'create',
-      stage,
-      status,
-      note: '创建项目',
-      createdAt: nowIso,
-    });
+    const id = randomUUID();
+    mkdirSync(workspaceRoot, { recursive: true });
+    mkdirSync(projectWorkspaceDir(workspaceRoot, id), { mode: 0o700 });
+    try {
+      store.transaction(() => {
+        const row = store.insertProject({
+          id,
+          userId: auth.user.id,
+          name: input.name!,
+          product: input.product || '',
+          version: input.version || '',
+          status,
+          team: input.team || '',
+          owner: input.owner ?? auth.user.username,
+          planDueAt: input.planDueAt || '',
+          blockerReason: input.blockerReason || '',
+          lifecycleStatus,
+          completedAt: completed,
+          pendingTasks: input.pendingTasks ?? 0,
+          description: input.description || '',
+          pipelineStage: stage,
+          stageUpdatedAt: nowIso,
+          envName: input.envName || '',
+          envUrl: input.envUrl || '',
+          sshUsername: input.sshUsername || '',
+          sshPassword: input.sshPassword || '',
+          envRemark: input.envRemark || '',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        ensureProjectWorkspace(workspaceRoot, row.id);
+        store.addVersion(row.id, auth.user.id, {
+          action: 'create',
+          stage,
+          status,
+          note: '创建项目',
+          createdAt: nowIso,
+        });
+      });
+    } catch (error) {
+      deleteWorkspace(workspaceRoot, id);
+      throw error;
+    }
+    const row = store.findProject(id)!;
     res.status(201).json({ project: ownerProjectDto(row, toUtcDate(now)) });
   });
 
@@ -834,8 +858,22 @@ export function createApp(options: AppOptions = {}): AppContext {
       return;
     }
     res.setHeader('Cache-Control', 'no-store');
-    res.json(buildDetail(row, nowFn()));
+    res.json(buildDetail(row, nowFn(), req.query.versionId));
   });
+
+  for (const action of ['create', 'update', 'delete'] as const) {
+    app.post(`/api/user/projects/versions/${action}`, requireAuth, (req, res) => {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+      const project = store.findProjectByUser(projectId, (res.locals.auth as AuthInfo).user.id);
+      if (!project) {
+        res.status(404).json({ error: '项目不存在' });
+        return;
+      }
+      const result = writeProductVersion(store, workspaceRoot, project, action, body, nowFn().toISOString());
+      res.status(action === 'create' ? 201 : 200).json(result);
+    });
+  }
 
   // ---- scans & artifacts ----
 
@@ -851,9 +889,31 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(404).json({ error: '项目不存在' });
       return;
     }
-    const scans = syncScanRecords(store, workspaceRoot, row, nowFn());
+    const versionId = resolveVersion(projectVersions(store, workspaceRoot, row), req.query.versionId, false);
+    const scans = versionId ? syncScanRecords(store, workspaceRoot, row, nowFn(), versionId) : [];
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ scans });
+    res.json({ scans, versionId });
+  });
+
+  app.post('/api/user/projects/scans/labels', requireAuth, (req, res) => {
+    const body = req.body ?? {};
+    const project = store.findProjectByUser(String(body.projectId ?? ''), (res.locals.auth as AuthInfo).user.id);
+    if (!project) throw new WorkspaceError('项目不存在', 404);
+    const versionId = versionFor(project, body.versionId);
+    const scan = store.findScan(String(body.scanId ?? ''));
+    if (!scan || scan.project_id !== project.id || scan.version_id !== versionId) {
+      throw new WorkspaceError('当前版本下不存在该记录', 404);
+    }
+    const { scanDate, scanTool } = body;
+    if (typeof scanDate !== 'string' || (scanDate && (!isYmd(scanDate) || !Number.isFinite(Date.parse(scanDate))
+        || new Date(scanDate).toISOString().slice(0, 10) !== scanDate))) {
+      throw new WorkspaceError('请填写有效的扫描日期');
+    }
+    if (typeof scanTool !== 'string' || scanTool.trim().length > 80) {
+      throw new WorkspaceError('扫描工具名称不能超过 80 个字符');
+    }
+    store.setReportLabels(scan.id, scanDate, scanTool.trim());
+    res.json({ ok: true });
   });
 
   app.post('/api/user/projects/scans/delete', requireAuth, (req, res) => {
@@ -875,14 +935,15 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(404).json({ error: '项目不存在' });
       return;
     }
+    const versionId = versionFor(project, body.versionId);
     const scan = store.findScan(scanId);
-    if (!scan || scan.project_id !== project.id) {
+    if (!scan || scan.project_id !== project.id || scan.version_id !== versionId) {
       res.status(404).json({ error: '扫描记录不存在' });
       return;
     }
-    deleteArtifact(workspaceRoot, project.id, 'report', scan.file_name);
+    deleteArtifact(workspaceRoot, project.id, 'report', scan.file_name, versionId);
     store.deleteScan(scan.id, project.id);
-    store.removePatchLinksByFile(project.id, scan.file_name);
+    store.removePatchLinksByFile(project.id, scan.file_name, versionId, 'report');
     res.json({ ok: true });
   });
 
@@ -926,9 +987,10 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '文件内容为空' });
       return;
     }
-    const artifact = saveArtifact(workspaceRoot, project.id, kind, fileName, data);
+    const versionId = versionFor(project, body.versionId);
+    const artifact = saveArtifact(workspaceRoot, project.id, kind, fileName, data, versionId);
     if (kind === 'report' && isScanReportFile(artifact.name)) {
-      const scans = syncScanRecords(store, workspaceRoot, project, nowFn());
+      const scans = syncScanRecords(store, workspaceRoot, project, nowFn(), versionId);
       res.status(201).json({ artifact, scans });
       return;
     }
@@ -949,7 +1011,8 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(404).json({ error: '项目不存在' });
       return;
     }
-    const target = artifactPath(workspaceRoot, project.id, kind, fileName);
+    const versionId = versionFor(project, req.query.versionId);
+    const target = artifactPath(workspaceRoot, project.id, kind, fileName, versionId);
     if (!existsSync(target)) {
       res.status(404).json({ error: '文件不存在' });
       return;
@@ -987,13 +1050,14 @@ export function createApp(options: AppOptions = {}): AppContext {
       return;
     }
     const safeName = sanitizeFileName(fileName);
-    const removed = deleteArtifact(workspaceRoot, project.id, kind, safeName);
+    const versionId = versionFor(project, body.versionId);
+    const removed = deleteArtifact(workspaceRoot, project.id, kind, safeName, versionId);
     if (!removed) {
       res.status(404).json({ error: '文件不存在' });
       return;
     }
-    if (kind === 'report') store.deleteScanByFile(project.id, safeName);
-    store.removePatchLinksByFile(project.id, safeName);
+    if (kind === 'report') store.deleteScanByFile(project.id, safeName, versionId);
+    store.removePatchLinksByFile(project.id, safeName, versionId, kind);
     res.json({ ok: true });
   });
 
@@ -1012,7 +1076,8 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(404).json({ error: '项目不存在' });
       return;
     }
-    const artifacts = listArtifacts(workspaceRoot, project.id);
+    const versionId = versionFor(project, body.versionId);
+    const artifacts = listArtifacts(workspaceRoot, project.id, versionId);
     const safePatch = sanitizeFileName(patchFile);
     const safeReport = sanitizeFileName(reportFile);
     if (!artifacts.patches.some((item) => item.name === safePatch)) {
@@ -1023,7 +1088,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '报告文件不存在' });
       return;
     }
-    const link = store.addPatchLink(project.id, safePatch, safeReport, nowFn().toISOString());
+    const link = store.addPatchLink(project.id, safePatch, safeReport, nowFn().toISOString(), versionId);
     res.status(201).json({ link });
   });
 
@@ -1041,7 +1106,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(404).json({ error: '项目不存在' });
       return;
     }
-    const removed = store.removePatchLink(linkId, project.id);
+    const removed = store.removePatchLink(linkId, project.id, versionFor(project, body.versionId));
     if (!removed) {
       res.status(404).json({ error: '关联记录不存在' });
       return;
@@ -1062,7 +1127,8 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(404).json({ error: '项目不存在' });
       return;
     }
-    const artifacts = listArtifacts(workspaceRoot, project.id);
+    const versionId = versionFor(project, body.versionId);
+    const artifacts = listArtifacts(workspaceRoot, project.id, versionId);
     let safePatch = '';
     let safeReport = '';
     if (typeof body.patchFile === 'string' && body.patchFile.trim()) {
@@ -1082,7 +1148,7 @@ export function createApp(options: AppOptions = {}): AppContext {
     const now = nowFn();
     const nowIso = now.toISOString();
     if (safePatch && safeReport) {
-      store.addPatchLink(project.id, safePatch, safeReport, nowIso);
+      store.addPatchLink(project.id, safePatch, safeReport, nowIso, versionId);
     }
     const updated = store.updateProject(project.id, auth.user.id, {
       status: 'patch_released',
@@ -1103,6 +1169,7 @@ export function createApp(options: AppOptions = {}): AppContext {
           : '发布项目（补丁已发布）';
     const version = store.addVersion(project.id, auth.user.id, {
       action: 'release',
+      productVersionId: versionId,
       stage: 'release',
       status: 'patch_released',
       note,
@@ -1125,7 +1192,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(404).json({ error: '项目不存在' });
       return;
     }
-    res.json({ versions: store.listVersions(project.id) });
+    res.json({ productVersions: projectVersions(store, workspaceRoot, project), versions: store.listVersions(project.id) });
   });
 
   app.get('/api/user/projects/sessions', requireAuth, (req, res) => {
@@ -1170,6 +1237,53 @@ export function createApp(options: AppOptions = {}): AppContext {
   });
 
   // ---- connectors (oasm-connectors: nessus / trivy) ----
+
+  // The bundled catalog is read-only. It does not register additional runtime connectors.
+  const catalog = new ConnectorRegistry(resolve(serverDir, 'resources/connectors/manifest.json'));
+  const readInventory = createInventoryReader();
+  app.post('/api/user/connectors/inventory', requireAuth, (req, res) => {
+    const { user } = res.locals.auth as AuthInfo;
+    const { slug, kind, label, owner, status, version, revision } = req.body ?? {};
+    if (typeof slug !== 'string' || !(catalog.get(slug) || connectors.get(slug)) ||
+        !['mcp', 'container'].includes(kind) || !['unknown', 'online', 'offline'].includes(status) ||
+        typeof label !== 'string' || !label.trim() || label.length > 80 ||
+        typeof owner !== 'string' || owner.length > 64 ||
+        typeof version !== 'string' || version.length > 40) {
+      res.status(400).json({ error: '请检查档案名称、类型和状态' });
+      return;
+    }
+    const latest = store.inventoryHistory(user.id, slug)[0];
+    if (revision !== (latest?.id ?? 0)) {
+      res.status(409).json({ error: '档案已更新，请刷新后重试' });
+      return;
+    }
+    store.recordInventory(user.id, slug, {
+      kind, label: label.trim(), owner: owner.trim(),
+      status: kind === 'mcp' ? status : 'unknown',
+      version: kind === 'mcp' ? version.trim() : '',
+    }, nowFn().toISOString());
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ history: store.inventoryHistory(user.id, slug) });
+  });
+
+  app.get('/api/user/connectors/catalog', requireAuth, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const entries = new Map([...catalog.list(), ...connectors.list()].map(item => [item.slug, item]));
+    const images = await readInventory();
+    res.json({
+      inventoryKnown: images !== null,
+      entries: Array.from(entries.values(), entry => {
+        const { slug, name, version, author, shortDescription, description, logo } = connectorDto(entry);
+        return {
+          slug, name, version, author, shortDescription, description, logo,
+          defaultKind: slug === 'nessus' ? 'mcp' : 'container',
+          history: store.inventoryHistory((res.locals.auth as AuthInfo).user.id, slug),
+          registered: !!connectors.get(slug),
+          installed: images?.has(entry.image) ?? null,
+        };
+      }),
+    });
+  });
 
   app.get('/api/user/connectors', requireAuth, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -1502,6 +1616,30 @@ export function createApp(options: AppOptions = {}): AppContext {
   app.get('/api/admin/projects/remind', requireAdminBearer, remindHandler);
   app.post('/api/admin/projects/remind', requireAdminBearer, remindHandler);
 
+  const settingsHandler: RequestHandler = async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const before = ai.settings();
+      const writing = req.method === 'POST';
+      const settings = writing ? await ai.updateSettings(req.body ?? null) : before;
+      if (writing && req.body.kind === 'mcp' && before.revision !== settings.revision) {
+        const { user } = res.locals.auth as AuthInfo;
+        const name = req.body.name;
+        const previous = before.mcp?.find(item => item.name === name);
+        const current = settings.mcp?.find(item => item.name === name);
+        const action = !current ? '删除' : !previous ? '添加' : previous.url !== current.url
+          ? '编辑' : previous.enabled !== current.enabled ? (current.enabled ? '启用' : '停用') : '编辑';
+        store.recordMcpChange(user.username, name, action, nowFn().toISOString());
+      }
+      res.json({ ...settings, changes: store.recentMcpChanges() });
+    } catch (error) {
+      if (error instanceof SettingsError) res.status(400).json({ error: error.message });
+      else res.status(500).json({ error: '无法读写 Harness 配置，请检查文件格式及目录权限' });
+    }
+  };
+  app.get('/api/admin/harness', requireAdminBearer, settingsHandler);
+  app.post('/api/admin/harness', requireAdminBearer, settingsHandler);
+
   // ---- AI assistant (DeepSeek Harness SDK) ----
 
   app.get('/api/ai/status', requireAdmin, (_req, res) => {
@@ -1588,6 +1726,22 @@ export function createApp(options: AppOptions = {}): AppContext {
     }
   });
 
+  app.post('/api/user/projects/ai-version', requireAuth, (req, res) => {
+    const { projectId, versionId } = req.body ?? {};
+    const user = (res.locals.auth as AuthInfo).user;
+    const project = typeof projectId === 'string' && store.findProjectByUser(projectId, user.id);
+    if (!project) {
+      res.status(404).json({ error: '项目不存在' });
+      return;
+    }
+    const selected = resolveVersion(projectVersions(store, workspaceRoot, project), versionId, false);
+    if (selected) {
+      store.db.prepare(`INSERT INTO project_ai_versions(project_id, version_id) VALUES (?, ?)
+        ON CONFLICT(project_id) DO UPDATE SET version_id=excluded.version_id`).run(project.id, selected);
+    }
+    res.json({ versionId: selected });
+  });
+
   app.post('/api/user/ai/chat', requireAuth, async (req, res) => {
     const auth = res.locals.auth as AuthInfo;
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -1634,8 +1788,10 @@ export function createApp(options: AppOptions = {}): AppContext {
       });
       return;
     }
-    const isNewSession = !session;
+    const selected = resolveVersion(projectVersions(store, workspaceRoot, project), body.versionId, false);
     const startedAt = nowFn();
+    if (!session && selected) syncScanRecords(store, workspaceRoot, project, startedAt, selected);
+    const context = buildProjectContext(store, workspaceRoot, project, selected ?? undefined, startedAt);
     const startedIso = startedAt.toISOString();
     if (!session) {
       const newId = `proj-${randomUUID().replaceAll('-', '')}`;
@@ -1645,11 +1801,6 @@ export function createApp(options: AppOptions = {}): AppContext {
     }
     const sessionId = session.id;
     store.addMessage(sessionId, 'user', message, startedIso);
-    let context: string | undefined;
-    if (isNewSession) {
-      syncScanRecords(store, workspaceRoot, project, startedAt);
-      context = buildProjectAiContext(project);
-    }
     const workspace = ensureProjectWorkspace(workspaceRoot, project.id);
     const wantsStream = String(req.headers.accept || '').includes('text/event-stream');
 

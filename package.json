@@ -2,22 +2,26 @@
   "name": "vulnsight",
   "version": "0.1.0",
   "private": true,
-  "description": "VulnSight 项目监控看板：open-asm 风格前端 + Node/TS 后端（集成 DeepSeek Harness SDK）",
+  "description": "DeepSeek Harness Web 工作台与 VulnSight 项目管理、监控看板",
   "workspaces": [
     "server",
     "web"
   ],
   "scripts": {
-    "dev": "concurrently -n server,web -c blue,magenta \"npm run dev -w server\" \"npm run dev -w web\"",
+    "dev": "concurrently -k -n server,web,dsh -c blue,magenta,cyan \"npm run dev -w server\" \"npm run dev -w web\" \"node harness/launch.mjs --dev\"",
     "build": "npm run build -w server && npm run build -w web",
-    "start": "npm run start -w server",
+    "start": "concurrently -k -n server,dsh \"npm run start -w server\" \"node harness/launch.mjs\"",
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
-    "test": "npm run test -w server && npm run test -w web"
+    "test": "node --test harness/client.test.mjs && npm run test -w server && npm run test -w web"
   },
   "engines": {
     "node": ">=22"
   },
   "devDependencies": {
     "concurrently": "^10.1.0"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.3-alpha.4",
+    "dotenv": "^18.0.10"
   }
 }

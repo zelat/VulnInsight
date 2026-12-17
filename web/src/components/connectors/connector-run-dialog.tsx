@@ -12,7 +12,6 @@ import type {
   ConnectorProfileDto,
   OwnerProjectDto,
 } from '../../lib/types';
-import { navigate } from '../../hooks/useHashRoute';
 import { Button } from '../ui/button';
 import { Dialog } from '../ui/dialog';
 import {
@@ -284,18 +283,7 @@ export function ConnectorRunDialog({
           {profilesError && <p className="text-[11px] text-destructive">{profilesError}</p>}
           {profileMissing && (
             <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-400">
-              <span>{connector?.name ?? '该连接器'} 还没有配置档案，请先完成凭据配置。</span>
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-7 px-2 text-[11px]"
-                onClick={() => {
-                  onClose();
-                  navigate('#/connectors');
-                }}
-              >
-                前往配置
-              </Button>
+              <span>{connector?.name ?? '该连接器'} 暂无可用配置档案。</span>
             </div>
           )}
         </div>

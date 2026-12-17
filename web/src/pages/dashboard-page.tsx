@@ -174,7 +174,7 @@ export function DashboardPage() {
   const activeCount = snapshot.projects.filter((p) => isActiveStatus(p.lifecycleStatus)).length;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight md:text-2xl">项目监控看板</h1>
@@ -212,7 +212,7 @@ export function DashboardPage() {
 
       <KpiCards overview={snapshot.overview} onSelect={handleKpiSelect} />
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         <StatusDonut
           items={snapshot.statusDistribution}
           total={snapshot.overview.total}
@@ -284,12 +284,12 @@ export function DashboardPage() {
 
 function DashboardSkeleton() {
   return (
-    <div className="space-y-4" aria-busy="true" aria-label="正在加载看板数据">
+    <div className="space-y-3" aria-busy="true" aria-label="正在加载看板数据">
       <div className="space-y-2">
         <div className="h-7 w-48 animate-pulse rounded-md bg-muted" />
         <div className="h-4 w-80 animate-pulse rounded-md bg-muted/70" />
       </div>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {Array.from({ length: 4 }).map((_, index) => (
           <div
             key={index}
@@ -297,7 +297,7 @@ function DashboardSkeleton() {
           />
         ))}
       </div>
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         <div className="h-[420px] animate-pulse rounded-xl border border-border bg-card" />
         <div className="h-[420px] animate-pulse rounded-xl border border-border bg-card lg:col-span-2" />
       </div>

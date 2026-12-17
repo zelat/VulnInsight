@@ -55,7 +55,7 @@ const CARDS: Array<{
 
 export function KpiCards({ overview, onSelect }: KpiCardsProps) {
   return (
-    <section aria-label="核心指标" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+    <section aria-label="核心指标" className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {CARDS.map((card) => {
         const Icon = card.icon;
         return (

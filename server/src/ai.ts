@@ -1,3 +1,4 @@
+import { harnessSettings } from './harness-settings.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -92,7 +93,7 @@ export function buildChatPrompt(
   contextLabel = '看板数据快照',
   messageLabel = '管理员问题',
 ): string {
-  const snapshot = (context || '（暂无快照数据）').slice(0, 14_000);
+  const snapshot = context || '（暂无快照数据）';
   return `${systemPrompt}\n\n【${contextLabel}】\n${snapshot}\n\n【${messageLabel}】\n${message}`;
 }
 
@@ -188,10 +189,12 @@ export class AiService {
     try {
       const harness = this.ensureHarness(input.workspace);
       const sessionId = input.sessionId ?? `web-${randomUUID().replaceAll('-', '')}`;
-      const prompt =
-        input.sessionId && input.context === undefined
-          ? input.message
-          : buildChatPrompt(input.context, input.message, input.systemPrompt);
+      let prompt = input.message;
+      if (!input.sessionId || input.context !== undefined) {
+        prompt = input.workspace
+          ? buildChatPrompt(input.context, input.message, input.systemPrompt, '项目资料', '项目成员问题')
+          : buildChatPrompt(input.context?.slice(0, 14_000), input.message, input.systemPrompt);
+      }
       let streamed = '';
       const result = await harness.run(prompt, {
         sessionId,
@@ -209,6 +212,21 @@ export class AiService {
         reply,
         finishReason: result.finishReason,
       };
+    } finally {
+      release();
+    }
+  }
+
+  settings() {
+    return harnessSettings(this.configLoader());
+  }
+
+  async updateSettings(change: unknown) {
+    const release = await this.acquire();
+    try {
+      harnessSettings(this.configLoader(), change);
+      await this.close();
+      return this.settings();
     } finally {
       release();
     }

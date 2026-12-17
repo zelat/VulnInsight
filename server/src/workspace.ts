@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import type { Store } from './db.js';
@@ -35,16 +36,22 @@ export function projectWorkspaceDir(root: string, projectId: string): string {
   return join(resolve(root), sanitizeFileName(projectId));
 }
 
-export function kindDir(root: string, projectId: string, kind: ArtifactKind): string {
-  const dir = join(projectWorkspaceDir(root, projectId), kind === 'report' ? 'reports' : 'patches');
+function versionDir(root: string, projectId: string, versionId: string): string {
+  const projectDir = projectWorkspaceDir(root, projectId);
+  // Existing files keep their original paths. New directories use immutable IDs, never version numbers.
+  return versionId === projectId ? projectDir : join(projectDir, 'versions', sanitizeFileName(versionId));
+}
+
+export function kindDir(root: string, projectId: string, kind: ArtifactKind, versionId = projectId): string {
+  const dir = join(versionDir(root, projectId, versionId), kind === 'report' ? 'reports' : 'patches');
   mkdirSync(dir, { recursive: true });
   return dir;
 }
 
-export function ensureProjectWorkspace(root: string, projectId: string): string {
-  kindDir(root, projectId, 'report');
-  kindDir(root, projectId, 'patch');
-  return projectWorkspaceDir(root, projectId);
+export function ensureProjectWorkspace(root: string, projectId: string, versionId = projectId): string {
+  kindDir(root, projectId, 'report', versionId);
+  kindDir(root, projectId, 'patch', versionId);
+  return versionDir(root, projectId, versionId);
 }
 
 function formatOf(fileName: string): string {
@@ -62,9 +69,9 @@ export function isScanReportFile(fileName: string): boolean {
   return SCAN_EXTENSIONS.has(extname(fileName).toLowerCase());
 }
 
-export function listArtifacts(root: string, projectId: string): { reports: ArtifactFileDto[]; patches: ArtifactFileDto[] } {
+export function listArtifacts(root: string, projectId: string, versionId = projectId): { reports: ArtifactFileDto[]; patches: ArtifactFileDto[] } {
   const collect = (kind: ArtifactKind): ArtifactFileDto[] => {
-    const dir = join(projectWorkspaceDir(root, projectId), kind === 'report' ? 'reports' : 'patches');
+    const dir = join(versionDir(root, projectId, versionId), kind === 'report' ? 'reports' : 'patches');
     if (!existsSync(dir)) return [];
     const entries = readdirSync(dir, { withFileTypes: true });
     const files: ArtifactFileDto[] = [];
@@ -74,6 +81,7 @@ export function listArtifacts(root: string, projectId: string): { reports: Artif
         const stat = statSync(join(dir, entry.name));
         files.push({
           name: entry.name,
+          versionId,
           kind,
           size: stat.size,
           updatedAt: stat.mtime.toISOString(),
@@ -87,9 +95,9 @@ export function listArtifacts(root: string, projectId: string): { reports: Artif
   return { reports: collect('report'), patches: collect('patch') };
 }
 
-export function artifactPath(root: string, projectId: string, kind: ArtifactKind, fileName: string): string {
+export function artifactPath(root: string, projectId: string, kind: ArtifactKind, fileName: string, versionId = projectId): string {
   const safe = sanitizeFileName(fileName);
-  return join(kindDir(root, projectId, kind), safe);
+  return join(kindDir(root, projectId, kind, versionId), safe);
 }
 
 export function saveArtifact(
@@ -98,19 +106,20 @@ export function saveArtifact(
   kind: ArtifactKind,
   fileName: string,
   data: Buffer,
+  versionId = projectId,
 ): ArtifactFileDto {
   if (data.length > MAX_ARTIFACT_BYTES) {
     throw new WorkspaceError('文件大小超出限制（最大 20MB）', 413);
   }
   const safe = sanitizeFileName(fileName);
-  const target = artifactPath(root, projectId, kind, safe);
+  const target = artifactPath(root, projectId, kind, safe, versionId);
   writeFileSync(target, data);
   const stat = statSync(target);
-  return { name: safe, kind, size: stat.size, updatedAt: stat.mtime.toISOString() };
+  return { name: safe, kind, versionId, size: stat.size, updatedAt: stat.mtime.toISOString() };
 }
 
-export function deleteArtifact(root: string, projectId: string, kind: ArtifactKind, fileName: string): boolean {
-  const target = artifactPath(root, projectId, kind, fileName);
+export function deleteArtifact(root: string, projectId: string, kind: ArtifactKind, fileName: string, versionId = projectId): boolean {
+  const target = artifactPath(root, projectId, kind, fileName, versionId);
   if (!existsSync(target)) return false;
   unlinkSync(target);
   return true;
@@ -486,6 +495,9 @@ export function scanRowToDto(row: ScanRecordRow): ScanRecordDto {
     id: row.id,
     projectId: row.project_id,
     fileName: row.file_name,
+    versionId: row.version_id,
+    scanDate: row.scan_date || undefined,
+    scanTool: row.scan_tool || undefined,
     format: row.format,
     fileSize: Number(row.file_size) || 0,
     severity,
@@ -508,14 +520,15 @@ export function syncScanRecords(
   root: string,
   project: ProjectRow,
   now: Date = new Date(),
+  versionId = project.id,
 ): ScanRecordDto[] {
-  const dir = kindDir(root, project.id, 'report');
+  const dir = join(ensureProjectWorkspace(root, project.id, versionId), 'reports');
   const files = readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => entry.name)
     .filter((name) => isScanReportFile(name));
 
-  const existing = store.listScans(project.id);
+  const existing = store.listScans(project.id, versionId);
   const fileSet = new Set(files);
   for (const row of existing) {
     if (!fileSet.has(row.file_name)) {
@@ -531,7 +544,8 @@ export function syncScanRecords(
       const current = existing.find((row) => row.file_name === fileName);
       const nowIso = now.toISOString();
       store.upsertScan({
-        id: current?.id ?? `scan-${project.id.slice(0, 8)}-${Buffer.from(fileName).toString('hex').slice(0, 20)}-${stat.size}`,
+        versionId,
+        id: current?.id ?? `scan-${randomUUID()}`,
         projectId: project.id,
         userId: project.user_id,
         fileName,
@@ -556,7 +570,7 @@ export function syncScanRecords(
       console.warn(`[workspace] failed to parse report ${fileName}:`, error);
     }
   }
-  return store.listScans(project.id).map(scanRowToDto);
+  return store.listScans(project.id, versionId).map(scanRowToDto);
 }
 
 export interface DemoArtifactResult {

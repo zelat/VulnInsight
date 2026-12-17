@@ -2,9 +2,8 @@ import {
   FolderKanban,
   LayoutDashboard,
   LogOut,
-  Plug,
   ShieldCheck,
-  Sparkles,
+  Settings2,
   X,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
@@ -17,9 +16,6 @@ interface SidebarProps {
   onCloseMobile: () => void;
   user: UserDto;
   onLogout: () => void;
-  aiOpen: boolean;
-  onOpenAi: () => void;
-  aiEnabled: boolean;
 }
 
 export function Sidebar({
@@ -28,13 +24,9 @@ export function Sidebar({
   onCloseMobile,
   user,
   onLogout,
-  aiOpen,
-  onOpenAi,
-  aiEnabled,
 }: SidebarProps) {
   const route = useHashRoute();
   const projectsActive = route.name === 'projects' || route.name === 'project-detail';
-  const connectorsActive = route.name === 'connectors';
   const adminActive = route.name === 'admin';
 
   const navItemClass = (active: boolean) =>
@@ -66,7 +58,7 @@ export function Sidebar({
         {!collapsed && (
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-semibold leading-none tracking-tight">
-              VulnSight
+              VulnInsight
             </div>
             <div className="mt-1 truncate text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
               User Portal
@@ -100,15 +92,6 @@ export function Sidebar({
               <FolderKanban className="h-4 w-4 shrink-0" />
               {!collapsed && <span className="truncate">项目管理</span>}
             </a>
-            <a
-              href="#/connectors"
-              onClick={onCloseMobile}
-              title="连接器"
-              className={navItemClass(connectorsActive)}
-            >
-              <Plug className="h-4 w-4 shrink-0" />
-              {!collapsed && <span className="truncate">连接器</span>}
-            </a>
           </div>
         </div>
 
@@ -116,7 +99,7 @@ export function Sidebar({
           <div>
             {!collapsed && (
               <div className="px-2 pb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/80">
-                监控
+                系统管理
               </div>
             )}
             <a
@@ -128,32 +111,15 @@ export function Sidebar({
               <LayoutDashboard className="h-4 w-4 shrink-0" />
               {!collapsed && <span className="truncate">项目监控看板</span>}
             </a>
-          </div>
-        )}
-
-        {aiEnabled && (
-          <div>
-            {!collapsed && (
-              <div className="px-2 pb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/80">
-                工具
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={onOpenAi}
-              title="AI 助手"
-              className={cn(navItemClass(aiOpen), 'w-full')}
+            <a
+              href="#/harness"
+              onClick={onCloseMobile}
+              title="Harness 配置"
+              className={navItemClass(route.name === 'harness')}
             >
-              <Sparkles className="h-4 w-4 shrink-0" />
-              {!collapsed && (
-                <>
-                  <span className="truncate">AI 助手</span>
-                  <span className="ml-auto rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                    DSH
-                  </span>
-                </>
-              )}
-            </button>
+              <Settings2 className="h-4 w-4 shrink-0" />
+              {!collapsed && <span className="truncate">Harness 配置</span>}
+            </a>
           </div>
         )}
       </nav>

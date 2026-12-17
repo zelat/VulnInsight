@@ -1,16 +1,15 @@
 import { useCallback, useState, type ReactNode } from 'react';
 import {
   ChevronRight,
+  LogOut,
   Menu,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  Sparkles,
   Sun,
 } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Sidebar } from './sidebar';
-import { cn } from '../../lib/utils';
 import type { UserDto } from '../../lib/types';
 
 const SIDEBAR_KEY = 'vulnsight_sidebar_collapsed';
@@ -20,13 +19,9 @@ interface AppShellProps {
   onLogout: () => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
-  aiOpen: boolean;
-  onOpenAi: () => void;
-  onCloseAi: () => void;
-  aiEnabled?: boolean;
   breadcrumb: string;
+  embedded: boolean;
   children: ReactNode;
-  aiPanel?: ReactNode;
 }
 
 export function AppShell({
@@ -34,13 +29,9 @@ export function AppShell({
   onLogout,
   theme,
   onToggleTheme,
-  aiOpen,
-  onOpenAi,
-  onCloseAi,
-  aiEnabled = true,
   breadcrumb,
+  embedded,
   children,
-  aiPanel,
 }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -63,6 +54,21 @@ export function AppShell({
     });
   }, []);
 
+  if (embedded) {
+    return (
+      <div className="flex h-dvh min-w-0 flex-col bg-background text-foreground">
+        <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-4">
+          <span className="truncate text-sm font-medium">VulnInsight</span>
+          <span className="ml-auto truncate text-xs text-muted-foreground">{user.username}</span>
+          <Button variant="ghost" size="iconSm" onClick={onLogout} aria-label="退出登录" title="退出登录">
+            <LogOut className="size-4" />
+          </Button>
+        </header>
+        <main className="min-h-0 flex-1 overflow-y-auto p-3 md:p-4 has-[[data-chat-ready]]:overflow-hidden has-[[data-chat-ready]]:pb-0">{children}</main>
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-svh overflow-hidden bg-background text-foreground">
       {mobileOpen && (
@@ -78,12 +84,6 @@ export function AppShell({
         onCloseMobile={() => setMobileOpen(false)}
         user={user}
         onLogout={onLogout}
-        aiOpen={aiOpen}
-        onOpenAi={() => {
-          onOpenAi();
-          setMobileOpen(false);
-        }}
-        aiEnabled={aiEnabled}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -112,23 +112,11 @@ export function AppShell({
             )}
           </Button>
           <div className="hidden min-w-0 items-center gap-2 pl-1 text-sm sm:flex">
-            <span className="text-muted-foreground">VulnSight</span>
+            <span className="text-muted-foreground">VulnInsight</span>
             <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground/50" />
             <span className="truncate font-medium">{breadcrumb}</span>
           </div>
           <div className="ml-auto flex items-center gap-1.5">
-            {aiEnabled && (
-              <Button
-                variant={aiOpen ? 'secondary' : 'outline'}
-                size="sm"
-                onClick={aiOpen ? onCloseAi : onOpenAi}
-                className={cn('gap-1.5', aiOpen && 'border-primary/25')}
-                aria-pressed={aiOpen}
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">AI 助手</span>
-              </Button>
-            )}
             <Button
               variant="ghost"
               size="iconSm"
@@ -143,9 +131,10 @@ export function AppShell({
 
         <div className="flex min-h-0 flex-1">
           <main className="page-glow min-w-0 flex-1 overflow-y-auto">
-            <div className="mx-auto w-full max-w-7xl px-4 py-6 md:px-8">{children}</div>
+            <div className="w-full p-3 md:p-4">
+              {children}
+            </div>
           </main>
-          {aiEnabled && aiPanel}
         </div>
       </div>
     </div>

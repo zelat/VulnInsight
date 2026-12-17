@@ -7,6 +7,7 @@ import type {
   PatchLinkDto,
   ProjectRow,
   ProjectSessionDto,
+  ProductVersionDto,
   ProjectVersionDto,
   ScanRecordRow,
   SessionMessageDto,
@@ -84,6 +85,7 @@ export interface ProjectInsertRow {
 }
 
 export interface ScanUpsertInput {
+  versionId: string;
   id: string;
   projectId: string;
   userId: number;
@@ -109,7 +111,12 @@ export interface ScanUpsertInput {
 export class Store {
   readonly db: DatabaseSync;
 
-  constructor(dbPath: string) {
+  constructor(dbPath: string | DatabaseSync) {
+    if (typeof dbPath !== 'string') {
+      // The DSH host supplies an existing, read-only portal connection.
+      this.db = dbPath;
+      return;
+    }
     if (dbPath !== ':memory:') {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
@@ -132,6 +139,12 @@ export class Store {
         is_admin INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS portal_sessions (
+        token_hash TEXT PRIMARY KEY,
+        workbench_hash TEXT UNIQUE,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS portal_projects (
         id TEXT PRIMARY KEY,
         user_id INTEGER NOT NULL DEFAULT 1,
@@ -140,6 +153,10 @@ export class Store {
         updated_at TEXT NOT NULL
       );
     `);
+
+    if (!this.db.prepare("SELECT 1 FROM pragma_table_info('portal_users') WHERE name = 'must_change_password'").get()) {
+      this.db.exec('ALTER TABLE portal_users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
+    }
 
     const columns = new Set(
       (this.db.prepare('PRAGMA table_info(portal_projects)').all() as Array<{ name: string }>).map(
@@ -170,30 +187,6 @@ export class Store {
         created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_session_messages_session ON session_messages(session_id);
-      CREATE TABLE IF NOT EXISTS scan_records (
-        id TEXT PRIMARY KEY,
-        project_id TEXT NOT NULL,
-        user_id INTEGER NOT NULL,
-        file_name TEXT NOT NULL,
-        format TEXT NOT NULL,
-        file_size INTEGER NOT NULL DEFAULT 0,
-        severity_critical INTEGER NOT NULL DEFAULT 0,
-        severity_high INTEGER NOT NULL DEFAULT 0,
-        severity_medium INTEGER NOT NULL DEFAULT 0,
-        severity_low INTEGER NOT NULL DEFAULT 0,
-        severity_info INTEGER NOT NULL DEFAULT 0,
-        task_name TEXT NOT NULL DEFAULT '',
-        target TEXT NOT NULL DEFAULT '',
-        scan_policy TEXT NOT NULL DEFAULT '',
-        started_at TEXT NOT NULL DEFAULT '',
-        finished_at TEXT NOT NULL DEFAULT '',
-        duration TEXT NOT NULL DEFAULT '',
-        host_count INTEGER NOT NULL DEFAULT 0,
-        parsed_at TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        UNIQUE(project_id, file_name)
-      );
-      CREATE INDEX IF NOT EXISTS idx_scan_records_project ON scan_records(project_id);
       CREATE TABLE IF NOT EXISTS project_versions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         project_id TEXT NOT NULL,
@@ -207,15 +200,27 @@ export class Store {
         created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_project_versions_project ON project_versions(project_id);
-      CREATE TABLE IF NOT EXISTS patch_links (
+      CREATE TABLE IF NOT EXISTS mcp_changes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        project_id TEXT NOT NULL,
-        patch_file TEXT NOT NULL,
-        report_file TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        UNIQUE(project_id, patch_file, report_file)
+        actor TEXT NOT NULL,
+        server_name TEXT NOT NULL,
+        action TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS idx_patch_links_project ON patch_links(project_id);
+
+      CREATE TABLE IF NOT EXISTS connector_inventory_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        slug TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('mcp','container')),
+        label TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('unknown','online','offline')),
+        version TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_connector_history ON connector_inventory_history(user_id, slug, id);
+
       CREATE TABLE IF NOT EXISTS connector_profiles (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL,
@@ -250,6 +255,8 @@ export class Store {
       CREATE INDEX IF NOT EXISTS idx_connector_jobs_status ON connector_jobs(status);
     `);
 
+    this.migrateProductVersions();
+
     // Legacy upgrade rule: earliest account becomes admin when nobody is admin yet.
     const adminCount = this.db
       .prepare('SELECT COUNT(*) AS count FROM portal_users WHERE is_admin = 1')
@@ -262,6 +269,91 @@ export class Store {
         this.db.prepare('UPDATE portal_users SET is_admin = 1 WHERE id = ?').run(earliest.id);
       }
     }
+  }
+
+  private migrateProductVersions(): void {
+    this.transaction(() => {
+      const hasColumn = (table: string, name: string) =>
+        this.db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, name);
+      // The original project directory stays in place. Its version uses the project ID.
+      // Rebuild the two old UNIQUE constraints together so duplicate filenames work across versions.
+      const oldTables = ['scan_records', 'patch_links'].filter(table =>
+        hasColumn(table, 'project_id') && !hasColumn(table, 'version_id'));
+      for (const table of oldTables) this.db.exec(`ALTER TABLE ${table} RENAME TO ${table}_legacy`);
+      this.db.exec(`
+      CREATE TABLE IF NOT EXISTS product_versions (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES portal_projects(id) ON DELETE CASCADE,
+        number TEXT NOT NULL COLLATE NOCASE,
+        description TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(project_id, number)
+      );
+      CREATE TABLE IF NOT EXISTS scan_records (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        user_id INTEGER NOT NULL,
+        file_name TEXT NOT NULL,
+        format TEXT NOT NULL,
+        file_size INTEGER NOT NULL DEFAULT 0,
+        severity_critical INTEGER NOT NULL DEFAULT 0,
+        severity_high INTEGER NOT NULL DEFAULT 0,
+        severity_medium INTEGER NOT NULL DEFAULT 0,
+        severity_low INTEGER NOT NULL DEFAULT 0,
+        severity_info INTEGER NOT NULL DEFAULT 0,
+        task_name TEXT NOT NULL DEFAULT '',
+        target TEXT NOT NULL DEFAULT '',
+        scan_policy TEXT NOT NULL DEFAULT '',
+        started_at TEXT NOT NULL DEFAULT '',
+        finished_at TEXT NOT NULL DEFAULT '',
+        duration TEXT NOT NULL DEFAULT '',
+        host_count INTEGER NOT NULL DEFAULT 0,
+        parsed_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        version_id TEXT NOT NULL,
+        UNIQUE(project_id, version_id, file_name)
+      );
+      CREATE TABLE IF NOT EXISTS patch_links (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project_id TEXT NOT NULL,
+        patch_file TEXT NOT NULL,
+        report_file TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        version_id TEXT NOT NULL,
+        UNIQUE(project_id, version_id, patch_file, report_file)
+      );
+      `);
+      for (const table of oldTables) {
+        this.db.exec(`
+          INSERT INTO ${table} SELECT *, project_id FROM ${table}_legacy;
+          DROP TABLE ${table}_legacy;
+        `);
+      }
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS report_labels (
+          scan_id TEXT PRIMARY KEY REFERENCES scan_records(id) ON DELETE CASCADE,
+          scan_date TEXT NOT NULL,
+          scan_tool TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS project_ai_versions (
+          project_id TEXT PRIMARY KEY REFERENCES portal_projects(id) ON DELETE CASCADE,
+          version_id TEXT NOT NULL REFERENCES product_versions(id) ON DELETE CASCADE
+        );
+      `);
+      if (!hasColumn('project_versions', 'product_version_id')) {
+        this.db.exec(`
+          ALTER TABLE project_versions ADD COLUMN product_version_id TEXT;
+          INSERT INTO product_versions (id, project_id, number, created_at, updated_at)
+          SELECT id, id, coalesce(nullif(trim(version), ''), '历史未标记'), created_at, updated_at
+          FROM portal_projects p
+          WHERE trim(version) <> '' OR EXISTS (SELECT 1 FROM scan_records WHERE project_id=p.id)
+            OR EXISTS (SELECT 1 FROM patch_links WHERE project_id=p.id);
+          UPDATE project_versions SET product_version_id=project_id WHERE action='release'
+            AND project_id IN (SELECT id FROM product_versions);
+        `);
+      }
+    });
   }
 
   // ---- users ----
@@ -360,6 +452,10 @@ export class Store {
         row.createdAt,
         row.updatedAt,
       );
+    if (row.version.trim()) {
+      this.saveProductVersion({ id: row.id, projectId: row.id, number: row.version.trim(),
+        description: '', createdAt: row.createdAt, updatedAt: row.updatedAt });
+    }
     return this.findProject(row.id)!;
   }
 
@@ -377,7 +473,6 @@ export class Store {
     const mapping: Array<[keyof ProjectWriteInput, string]> = [
       ['name', 'name'],
       ['product', 'product'],
-      ['version', 'version'],
       ['status', 'status'],
       ['team', 'team'],
       ['owner', 'owner'],
@@ -433,7 +528,50 @@ export class Store {
     return removed;
   }
 
-  // ---- versions ----
+  listVersionNumbers(userId: number): Map<string, string[]> {
+    const numbers = new Map<string, string[]>();
+    const rows = this.db.prepare(`
+      SELECT v.project_id AS projectId, v.number
+      FROM product_versions v JOIN portal_projects p ON p.id=v.project_id
+      WHERE p.user_id=? ORDER BY v.id=v.project_id, v.rowid DESC
+    `).all(userId) as Array<{projectId: string; number: string}>;
+    for (const { projectId, number } of rows) {
+      if (!numbers.has(projectId)) numbers.set(projectId, []);
+      numbers.get(projectId)!.push(number);
+    }
+    return numbers;
+  }
+
+  listProductVersions(projectId: string): ProductVersionDto[] {
+    return this.db.prepare(`
+      SELECT id, project_id AS projectId, number, description, created_at AS createdAt, updated_at AS updatedAt
+      FROM product_versions WHERE project_id = ? ORDER BY id=project_id, rowid DESC
+    `).all(projectId) as unknown as ProductVersionDto[];
+  }
+
+  saveProductVersion(version: ProductVersionDto) {
+    this.db.prepare(`
+      INSERT INTO product_versions (id, project_id, number, description, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET number=excluded.number, description=excluded.description,
+        updated_at=excluded.updated_at WHERE product_versions.project_id = excluded.project_id
+    `).run(version.id, version.projectId, version.number, version.description, version.createdAt, version.updatedAt);
+    this.refreshLatestVersion(version.projectId, version.updatedAt);
+  }
+
+  deleteProductVersion(projectId: string, versionId: string, now: string) {
+    this.db.prepare('DELETE FROM product_versions WHERE project_id=? AND id=?').run(projectId, versionId);
+    this.refreshLatestVersion(projectId, now);
+  }
+
+  private refreshLatestVersion(projectId: string, now: string) {
+    // Retain the most recently created number for legacy project list and dashboard consumers.
+    this.db.prepare(`UPDATE portal_projects SET version=coalesce((
+      SELECT number FROM product_versions WHERE project_id=? ORDER BY id=project_id, rowid DESC LIMIT 1
+    ), ''), updated_at=? WHERE id=?`).run(projectId, now, projectId);
+  }
+
+  // ---- project change history ----
 
   listVersions(projectId: string): ProjectVersionDto[] {
     const rows = this.db
@@ -444,6 +582,7 @@ export class Store {
       projectId: String(row.project_id),
       seq: Number(row.seq),
       flowVersion: String(row.flow_version),
+      productVersionId: row.product_version_id ? String(row.product_version_id) : undefined,
       action: String(row.action),
       stage: String(row.stage || ''),
       status: String(row.status || ''),
@@ -455,7 +594,7 @@ export class Store {
   addVersion(
     projectId: string,
     userId: number,
-    input: { action: string; stage: string; status: string; note?: string; createdAt: string },
+    input: { productVersionId?: string; action: string; stage: string; status: string; note?: string; createdAt: string },
   ): ProjectVersionDto {
     const last = this.db
       .prepare('SELECT MAX(seq) AS seq FROM project_versions WHERE project_id = ?')
@@ -464,8 +603,8 @@ export class Store {
     const flowVersion = `v${seq}`;
     const result = this.db
       .prepare(
-        `INSERT INTO project_versions (project_id, user_id, seq, flow_version, action, stage, status, note, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO project_versions (project_id, user_id, seq, flow_version, action, stage, status, note, created_at, product_version_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         projectId,
@@ -477,10 +616,12 @@ export class Store {
         input.status,
         input.note ?? '',
         input.createdAt,
+        input.productVersionId ?? null,
       );
     return {
       id: Number(result.lastInsertRowid),
       projectId,
+      productVersionId: input.productVersionId,
       seq,
       flowVersion,
       action: input.action,
@@ -583,10 +724,18 @@ export class Store {
 
   // ---- scans ----
 
-  listScans(projectId: string): ScanRecordRow[] {
+  listScans(projectId: string, versionId = projectId): ScanRecordRow[] {
     return this.db
-      .prepare('SELECT * FROM scan_records WHERE project_id = ? ORDER BY parsed_at DESC, file_name ASC')
-      .all(projectId) as unknown as ScanRecordRow[];
+      .prepare(`SELECT r.*, l.scan_date, l.scan_tool FROM scan_records r
+        LEFT JOIN report_labels l ON l.scan_id = r.id
+        WHERE r.project_id = ? AND r.version_id = ? ORDER BY r.parsed_at DESC, r.file_name ASC`)
+      .all(projectId, versionId) as unknown as ScanRecordRow[];
+  }
+
+  setReportLabels(scanId: string, date: string, tool: string): void {
+    this.db.prepare(`INSERT INTO report_labels (scan_id, scan_date, scan_tool) VALUES (?, ?, ?)
+      ON CONFLICT(scan_id) DO UPDATE SET scan_date=excluded.scan_date, scan_tool=excluded.scan_tool`)
+      .run(scanId, date, tool);
   }
 
   findScan(id: string): ScanRecordRow | undefined {
@@ -597,8 +746,8 @@ export class Store {
 
   upsertScan(input: ScanUpsertInput): ScanRecordRow {
     const existing = this.db
-      .prepare('SELECT id, created_at FROM scan_records WHERE project_id = ? AND file_name = ?')
-      .get(input.projectId, input.fileName) as { id: string; created_at: string } | undefined;
+      .prepare('SELECT id, created_at FROM scan_records WHERE project_id = ? AND version_id = ? AND file_name = ?')
+      .get(input.projectId, input.versionId, input.fileName) as { id: string; created_at: string } | undefined;
     if (existing) {
       this.db
         .prepare(
@@ -633,8 +782,8 @@ export class Store {
         `INSERT INTO scan_records
           (id, project_id, user_id, file_name, format, file_size, severity_critical, severity_high,
            severity_medium, severity_low, severity_info, task_name, target, scan_policy,
-           started_at, finished_at, duration, host_count, parsed_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           started_at, finished_at, duration, host_count, parsed_at, created_at, version_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.id,
@@ -657,6 +806,7 @@ export class Store {
         input.hostCount,
         input.parsedAt,
         input.createdAt,
+        input.versionId,
       );
     return this.findScan(input.id)!;
   }
@@ -668,63 +818,95 @@ export class Store {
     return Number(result.changes) > 0;
   }
 
-  deleteScanByFile(projectId: string, fileName: string): void {
+  deleteScanByFile(projectId: string, fileName: string, versionId: string): void {
     this.db
-      .prepare('DELETE FROM scan_records WHERE project_id = ? AND file_name = ?')
-      .run(projectId, fileName);
+      .prepare('DELETE FROM scan_records WHERE project_id = ? AND version_id = ? AND file_name = ?')
+      .run(projectId, versionId, fileName);
   }
 
   // ---- patch links ----
 
-  listPatchLinks(projectId: string): PatchLinkDto[] {
+  listPatchLinks(projectId: string, versionId = projectId): PatchLinkDto[] {
     const rows = this.db
-      .prepare('SELECT * FROM patch_links WHERE project_id = ? ORDER BY id ASC')
-      .all(projectId) as unknown as Array<Record<string, unknown>>;
+      .prepare('SELECT * FROM patch_links WHERE project_id = ? AND version_id = ? ORDER BY id ASC')
+      .all(projectId, versionId) as unknown as Array<Record<string, unknown>>;
     return rows.map((row) => ({
       id: Number(row.id),
       projectId: String(row.project_id),
+      versionId,
       patchFile: String(row.patch_file),
       reportFile: String(row.report_file),
       createdAt: String(row.created_at),
     }));
   }
 
-  addPatchLink(projectId: string, patchFile: string, reportFile: string, at: string): PatchLinkDto {
+  addPatchLink(projectId: string, patchFile: string, reportFile: string, at: string, versionId = projectId): PatchLinkDto {
     const existing = this.db
-      .prepare('SELECT * FROM patch_links WHERE project_id = ? AND patch_file = ? AND report_file = ?')
-      .get(projectId, patchFile, reportFile) as Record<string, unknown> | undefined;
+      .prepare('SELECT * FROM patch_links WHERE project_id = ? AND version_id = ? AND patch_file = ? AND report_file = ?')
+      .get(projectId, versionId, patchFile, reportFile) as Record<string, unknown> | undefined;
     if (existing) {
       return {
         id: Number(existing.id),
         projectId: String(existing.project_id),
+        versionId,
         patchFile: String(existing.patch_file),
         reportFile: String(existing.report_file),
         createdAt: String(existing.created_at),
       };
     }
     const result = this.db
-      .prepare('INSERT INTO patch_links (project_id, patch_file, report_file, created_at) VALUES (?, ?, ?, ?)')
-      .run(projectId, patchFile, reportFile, at);
+      .prepare('INSERT INTO patch_links (project_id, version_id, patch_file, report_file, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(projectId, versionId, patchFile, reportFile, at);
     return {
       id: Number(result.lastInsertRowid),
       projectId,
+      versionId,
       patchFile,
       reportFile,
       createdAt: at,
     };
   }
 
-  removePatchLink(id: number, projectId: string): boolean {
+  removePatchLink(id: number, projectId: string, versionId: string): boolean {
     const result = this.db
-      .prepare('DELETE FROM patch_links WHERE id = ? AND project_id = ?')
-      .run(id, projectId);
+      .prepare('DELETE FROM patch_links WHERE id = ? AND project_id = ? AND version_id = ?')
+      .run(id, projectId, versionId);
     return Number(result.changes) > 0;
   }
 
-  removePatchLinksByFile(projectId: string, fileName: string): void {
+  removePatchLinksByFile(projectId: string, fileName: string, versionId: string, kind: 'report' | 'patch'): void {
     this.db
-      .prepare('DELETE FROM patch_links WHERE project_id = ? AND (patch_file = ? OR report_file = ?)')
-      .run(projectId, fileName, fileName);
+      .prepare(`DELETE FROM patch_links WHERE project_id = ? AND version_id = ? AND ${kind === 'report' ? 'report_file' : 'patch_file'} = ?`)
+      .run(projectId, versionId, fileName);
+  }
+
+  recordMcpChange(actor: string, name: string, action: string, at: string) {
+    this.db.prepare('INSERT INTO mcp_changes(actor, server_name, action, recorded_at) VALUES (?, ?, ?, ?)')
+      .run(actor, name, action, at);
+  }
+
+  recentMcpChanges() {
+    return this.db.prepare(`
+      SELECT id, actor, server_name AS name, action, recorded_at AS recordedAt
+      FROM mcp_changes ORDER BY id DESC LIMIT 30
+    `).all();
+  }
+
+  inventoryHistory(userId: number, slug: string) {
+    return this.db.prepare(`
+      SELECT id, kind, label, owner, status, version, recorded_at AS recordedAt
+      FROM connector_inventory_history WHERE user_id = ? AND slug = ?
+      ORDER BY id DESC LIMIT 20
+    `).all(userId, slug);
+  }
+
+  recordInventory(userId: number, slug: string, item: {
+    kind: string; label: string; owner: string; status: string; version: string;
+  }, recordedAt: string) {
+    this.db.prepare(`
+      INSERT INTO connector_inventory_history(user_id, slug, kind, label, owner, status, version, recorded_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(userId, slug, item.kind, item.label, item.owner, item.status, item.version, recordedAt);
   }
 
   // ---- connector profiles ----

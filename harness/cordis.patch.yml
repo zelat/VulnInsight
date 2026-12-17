@@ -1,0 +1,16 @@
+- insert:
+    - id: vulnsight-projects
+      name: '@vulnsight/projects'
+
+# A minimal WSL installation may have no system Documents directory.
+- id: workspace-controller
+  config:
+    documentsDirectory: !!js process.cwd()
+
+# VulnInsight owns authentication and the sidebar wordmark for this profile.
+- id: authentication-token
+  disabled: true
+- id: remote-connection
+  disabled: true
+- id: ui-brand-official
+  disabled: true

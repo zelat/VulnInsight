@@ -1,29 +1,31 @@
+import { HarnessPage } from './pages/harness-page';
 import { useCallback, useEffect, useState } from 'react';
 import { Loader2, Moon, ShieldAlert, ShieldCheck, Sun } from 'lucide-react';
 import { ApiError, fetchMe, getToken, logout, setToken } from './lib/api';
 import type { UserDto } from './lib/types';
 import { useTheme } from './hooks/useTheme';
-import { navigate, useHashRoute } from './hooks/useHashRoute';
+import { navigate, parseHash, useHashRoute } from './hooks/useHashRoute';
 import { LoginPage } from './pages/login-page';
 import { DashboardPage } from './pages/dashboard-page';
 import { ProjectsPage } from './pages/projects-page';
 import { ProjectDetailPage } from './pages/project-detail-page';
-import { ConnectorsPage } from './pages/connectors-page';
 import { AppShell } from './components/layout/app-shell';
-import { AiAssistantPanel } from './components/ai/ai-assistant-panel';
 import { Button } from './components/ui/button';
 
 export default function App() {
-  const { theme, toggleTheme } = useTheme();
   const route = useHashRoute();
+  const params = new URLSearchParams(window.location.search);
+  const workbenchLogin = params.get('workbench') === '1';
+  const embedded = params.get('shell') === 'dsh';
+  const nativeChat = embedded && window.parent !== window && params.get('projectChat') === 'native';
+  const { theme, toggleTheme } = useTheme(embedded);
   const [user, setUser] = useState<UserDto | null>(null);
   const [checking, setChecking] = useState(true);
-  const [aiOpen, setAiOpen] = useState(false);
 
   useEffect(() => {
     let alive = true;
     const bootstrap = async () => {
-      if (!getToken()) {
+      if (workbenchLogin || (!embedded && !getToken())) {
         setChecking(false);
         return;
       }
@@ -40,7 +42,7 @@ export default function App() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [workbenchLogin, embedded]);
 
   useEffect(() => {
     if (!user) return;
@@ -51,15 +53,27 @@ export default function App() {
 
   const handleAuthenticated = useCallback((next: UserDto) => {
     setUser(next);
-    navigate(next.isAdmin ? '#/admin' : '#/projects');
+    // Keep a direct project or dashboard link through the portal sign-in.
+    const target = parseHash(window.location.hash).name;
+    if (target === 'root' || target === 'unknown') navigate(next.isAdmin ? '#/admin' : '#/projects');
   }, []);
 
   const handleLogout = useCallback(async () => {
-    await logout();
+    try {
+      await logout();
+    } catch {
+      window.alert('退出失败，请检查网络后重试。');
+      return;
+    }
     setUser(null);
-    setAiOpen(false);
-    navigate('#/');
-  }, []);
+    if (embedded) {
+      const host = new URL(window.location.origin);
+      host.port = new URLSearchParams(window.location.search).get('hostPort') || '3080';
+      window.parent.postMessage('vulninsight:logout', host.origin);
+    } else {
+      navigate('#/');
+    }
+  }, [embedded]);
 
   if (checking) {
     return (
@@ -69,14 +83,14 @@ export default function App() {
         </div>
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" />
-          正在加载 VulnSight…
+          正在加载 VulnInsight…
         </div>
       </div>
     );
   }
 
   if (!user) {
-    return <LoginPage onSuccess={handleAuthenticated} />;
+    return <LoginPage workbench={workbenchLogin} onSuccess={handleAuthenticated} />;
   }
 
   if (route.name === 'root' || route.name === 'unknown') {
@@ -88,7 +102,7 @@ export default function App() {
     );
   }
 
-  if (route.name === 'admin' && !user.isAdmin) {
+  if ((route.name === 'admin' || route.name === 'harness') && !user.isAdmin) {
     return (
       <div className="page-glow flex min-h-svh items-center justify-center bg-background px-4 text-foreground">
         <div className="w-full max-w-md rounded-2xl border border-border bg-card p-8 text-center shadow-xl shadow-slate-950/[0.04]">
@@ -97,7 +111,7 @@ export default function App() {
           </div>
           <h1 className="mt-4 text-lg font-semibold">当前账号没有管理员权限</h1>
           <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-            项目监控看板仅对管理员开放。你可以返回项目管理继续处理自己的项目，或联系管理员将{' '}
+            该页面仅对管理员开放。你可以返回项目管理继续处理自己的项目，或联系管理员将{' '}
             <span className="font-medium text-foreground">{user.username}</span>{' '}
             加入 NANOBOT_ADMIN_USERNAMES 后重新登录。
           </p>
@@ -105,10 +119,10 @@ export default function App() {
             <Button size="sm" onClick={() => navigate('#/projects')}>
               返回项目管理
             </Button>
-            <Button variant="outline" size="sm" onClick={toggleTheme}>
+            {!embedded && <Button variant="outline" size="sm" onClick={toggleTheme}>
               {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
               切换主题
-            </Button>
+            </Button>}
             <Button variant="outline" size="sm" onClick={() => void handleLogout()}>
               切换账号
             </Button>
@@ -118,82 +132,16 @@ export default function App() {
     );
   }
 
-  const aiEnabled = user.isAdmin;
-  const aiPanel = aiEnabled ? (
-    <AiAssistantPanel open={aiOpen} onClose={() => setAiOpen(false)} />
-  ) : undefined;
-
-  if (route.name === 'admin') {
-    return (
-      <AppShell
-        user={user}
-        onLogout={() => void handleLogout()}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        aiOpen={aiOpen}
-        onOpenAi={() => setAiOpen(true)}
-        onCloseAi={() => setAiOpen(false)}
-        aiEnabled={aiEnabled}
-        breadcrumb="项目监控看板"
-        aiPanel={aiPanel}
-      >
-        <DashboardPage />
-      </AppShell>
-    );
-  }
-
-  if (route.name === 'projects') {
-    return (
-      <AppShell
-        user={user}
-        onLogout={() => void handleLogout()}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        aiOpen={aiOpen}
-        onOpenAi={() => setAiOpen(true)}
-        onCloseAi={() => setAiOpen(false)}
-        aiEnabled={aiEnabled}
-        breadcrumb="项目管理"
-        aiPanel={aiPanel}
-      >
-        <ProjectsPage user={user} />
-      </AppShell>
-    );
-  }
-
-  if (route.name === 'connectors') {
-    return (
-      <AppShell
-        user={user}
-        onLogout={() => void handleLogout()}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        aiOpen={aiOpen}
-        onOpenAi={() => setAiOpen(true)}
-        onCloseAi={() => setAiOpen(false)}
-        aiEnabled={aiEnabled}
-        breadcrumb="连接器"
-        aiPanel={aiPanel}
-      >
-        <ConnectorsPage />
-      </AppShell>
-    );
-  }
-
+  const breadcrumb = {
+    admin: '项目监控看板', harness: 'Harness 配置', projects: '项目管理', 'project-detail': '项目详情',
+  }[route.name];
   return (
-    <AppShell
-      user={user}
-      onLogout={() => void handleLogout()}
-      theme={theme}
-      onToggleTheme={toggleTheme}
-      aiOpen={aiOpen}
-      onOpenAi={() => setAiOpen(true)}
-      onCloseAi={() => setAiOpen(false)}
-      aiEnabled={aiEnabled}
-      breadcrumb="项目详情"
-      aiPanel={aiPanel}
-    >
-      <ProjectDetailPage projectId={route.id} />
+    <AppShell user={user} onLogout={() => void handleLogout()} theme={theme}
+      onToggleTheme={toggleTheme} breadcrumb={breadcrumb} embedded={embedded}>
+      {route.name === 'admin' ? <DashboardPage />
+        : route.name === 'harness' ? <HarnessPage />
+        : route.name === 'projects' ? <ProjectsPage user={user} />
+        : <ProjectDetailPage key={route.id} projectId={route.id} nativeChat={nativeChat} />}
     </AppShell>
   );
 }

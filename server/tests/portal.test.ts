@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createApp, type AppContext } from '../src/app.js';
+import { createWorkbenchContext } from '../src/project-context.js';
 
 const FIXED_NOW = new Date('2026-12-15T08:00:00.000Z');
 
@@ -409,4 +410,156 @@ test('project workspace resources are isolated per owner and project AI reports 
     else process.env.DSH_HOME = previousHome;
     await harness.close();
   }
+});
+
+test('project context follows version and environment changes and includes only the explicit SSH credentials', async t => {
+  const { baseUrl, ctx, close } = await startHarness();
+  t.after(close);
+  const token = await login(baseUrl, 'admin', 'Admin@12345');
+  const other = await register(baseUrl, 'member-context', 'test-documents-123');
+  const post = (path: string, body: object, auth = token) =>
+    fetch(baseUrl + '/api/user/' + path, authJson(auth, body));
+  const password = '  test-"password" {{value}} token=example!  ';
+  const create = await post('projects/create', {
+    name: '归档项目', description: '第一版', sshUsername: 'qa-user', sshPassword: password,
+    envUrl: 'https://user:SECRET-URL@192.0.2.10:8443/docs?access=SECRET-QUERY',
+    envRemark: 'token=SECRET-TOKEN',
+  });
+  const projectId = (await create.json()).project.id;
+  const make = async (number: string) => {
+    const response = await post('projects/versions/create', { projectId, number });
+    return (await response.json()).version.id;
+  };
+  const first = await make('v1');
+  const second = await make('v2');
+  const cwd = join(ctx.workspaceRoot, projectId);
+  const read = createWorkbenchContext(ctx.store.db, ctx.workspaceRoot);
+  const parse = (source: string) => JSON.parse(source.slice(source.indexOf('{')));
+  assert.equal(read(ctx.workspaceRoot), '');
+  assert.equal(parse(read(cwd)).currentVersion.id, second);
+  const choice = { projectId, versionId: first };
+  assert.equal((await post('projects/ai-version', choice, other)).status, 404);
+  assert.equal((await post('projects/ai-version', { projectId, versionId: 'invalid' })).status, 404);
+  assert.equal((await post('projects/ai-version', choice)).status, 200);
+  assert.equal(parse(read(cwd)).currentVersion.id, first);
+  const initial = parse(read(cwd)).project.testEnv;
+  assert.equal(initial.ip, '192.0.2.10');
+  assert.equal(initial.url, 'https://192.0.2.10:8443/docs');
+  assert.equal(initial.sshUsername, 'qa-user');
+  assert.equal(initial.sshPassword, password);
+  assert.doesNotMatch(read(cwd), /SECRET/);
+
+  const status = ctx.ai.status();
+  ctx.ai.status = () => ({ ...status, configured: true });
+  const prompts: string[] = [];
+  ctx.ai.chat = async input => {
+    prompts.push(input.context!);
+    return { sessionId: input.sessionId!, reply: '已收到', finishReason: null };
+  };
+  const request = { ...choice, message: '项目进度' };
+  const { sessionId } = await (await post('ai/chat', request)).json();
+  assert.ok(sessionId);
+  await post('projects/update', {
+    id: projectId, description: '更新后的内容', envUrl: '[2001:db8::2]:2222',
+    sshUsername: 'updated-user', sshPassword: 'new-test-password',
+  });
+  writeFileSync(join(cwd, 'versions', first, 'reports', 'notes.md'), 'private file body');
+  assert.equal((await post('ai/chat', { ...request, sessionId })).status, 200);
+  assert.equal(parse(prompts[0]!).project.description, '第一版');
+  assert.equal(parse(prompts[0]!).project.testEnv.sshPassword, password);
+  for (const text of [read(cwd), prompts[1]!]) {
+    assert.equal(parse(text).project.description, '更新后的内容');
+    const env = parse(text).project.testEnv;
+    assert.equal(env.ip, '2001:db8::2');
+    assert.equal(env.sshUsername, 'updated-user');
+    assert.equal(env.sshPassword, 'new-test-password');
+    assert.equal(parse(text).artifacts.reports[0].name, 'notes.md');
+    assert.doesNotMatch(text, /SECRET|private file body/);
+  }
+  await post('projects/update', { id: projectId, envUrl: 'test.example.invalid:2222', sshPassword: '' });
+  const domain = parse(read(cwd)).project.testEnv;
+  assert.equal(domain.host, 'test.example.invalid');
+  assert.equal(domain.ip, '');
+  assert.equal(domain.sshPassword, '');
+  assert.equal((await post('projects/ai-version', { projectId, versionId: second })).status, 200);
+  assert.equal(parse(read(cwd)).artifacts.reports.length, 0);
+  assert.equal((await post('projects/versions/delete', { projectId, versionId: second })).status, 200);
+  assert.equal(parse(read(cwd)).currentVersion.id, first);
+});
+
+test('product versions isolate same-name documents, history, and links', async t => {
+  const harness = await startHarness();
+  t.after(harness.close);
+  const token = await register(harness.baseUrl, 'versionowner', 'test-documents-123');
+  const base = harness.baseUrl + '/api/user/projects/';
+  const post = (path: string, data: object) => fetch(base + path, authJson(token, data));
+  const headers = { Authorization: 'Bearer ' + token };
+  const create = async () => (await (await post('create', { name: '文档归档' })).json()).project.id;
+  const projectId = await create();
+  const getDetail = async (versionId = '') => (await fetch(base + 'detail?id=' + projectId +
+    (versionId ? '&versionId=' + versionId : ''), { headers })).json();
+  assert.equal((await getDetail()).selectedVersionId, null);
+  const upload = (versionId: string | undefined, kind: 'report' | 'patch', text: string) =>
+    post('artifacts/upload', { projectId, versionId, kind, fileName: kind === 'report' ? 'notes.md' : 'delivery.txt',
+      contentBase64: Buffer.from(text).toString('base64') });
+  assert.equal((await upload(undefined, 'report', 'none')).status, 400);
+  const make = async (number: string) => {
+    const response = await post('versions/create', { projectId, number });
+    assert.equal(response.status, 201);
+    return (await response.json()).version.id;
+  };
+  const a = await make('v1.0');
+  const b = await make('v2.0');
+  const dir = join(harness.ctx.workspaceRoot, projectId, 'versions', a);
+  writeFileSync(join(dir, 'reports', 'notes.md'), 'document ' + a);
+  writeFileSync(join(dir, 'patches', 'delivery.txt'), 'delivery');
+  const generated = await getDetail(a);
+  assert.equal(generated.artifacts.reports[0].name, 'notes.md');
+  assert.equal(generated.artifacts.patches[0].name, 'delivery.txt');
+  assert.deepEqual((await getDetail(b)).artifacts, { reports: [], patches: [] });
+  assert.equal((await post('versions/create', { projectId, number: ' V1.0 ' })).status, 409);
+  assert.equal((await post('versions/create', { projectId, number: ' ' })).status, 400);
+  assert.equal((await post('versions/update', { projectId: await create(), versionId: a, number: 'v3' })).status, 404);
+  assert.equal((await upload(undefined, 'report', 'none')).status, 400);
+  const link = { projectId, reportFile: 'notes.md', patchFile: 'delivery.txt' };
+  for (const versionId of [a, b]) {
+    if (versionId === b) {
+      assert.equal((await upload(versionId, 'report', 'document ' + versionId)).status, 201);
+      assert.equal((await post('patch-links/add', { ...link, versionId })).status, 400);
+      assert.equal((await upload(versionId, 'patch', 'delivery')).status, 201);
+    }
+    assert.equal((await post('patch-links/add', { ...link, versionId })).status, 201);
+  }
+  const one = await getDetail(a);
+  const two = await getDetail();
+  assert.equal(two.selectedVersionId, b);
+  assert.equal(one.scans.length, 1);
+  assert.equal(one.scans[0].versionId, a);
+  assert.equal(two.artifacts.reports[0].versionId, b);
+  assert.notEqual(one.scans[0].id, two.scans[0].id);
+  const labels = { projectId, versionId: a, scanId: one.scans[0].id, scanTool: '内部审计', scanDate: '2026-12-10' };
+  assert.equal((await post('scans/labels', { ...labels, versionId: b })).status, 404);
+  assert.equal((await post('scans/labels', { ...labels, scanDate: '2026-02-30' })).status, 400);
+  assert.equal((await post('scans/labels', labels)).status, 200);
+  assert.equal((await getDetail(a)).scans[0].scanDate, labels.scanDate);
+  assert.equal((await getDetail(a)).scans[0].scanTool, labels.scanTool);
+  assert.equal((await getDetail(b)).scans[0].scanTool, undefined);
+  assert.equal((await post('scans/delete', { projectId, versionId: b, scanId: one.scans[0].id })).status, 404);
+  assert.equal((await post('patch-links/remove', { projectId, versionId: b, linkId: one.patchLinks[0].id })).status, 404);
+  assert.equal((await post('versions/delete', { projectId, versionId: a })).status, 409);
+  assert.equal((await post('versions/update', { projectId, versionId: a, number: 'v1.1' })).status, 200);
+  const download = await fetch(base + 'artifacts/download?id=' + projectId + '&versionId=' + a +
+    '&kind=report&name=notes.md', { headers });
+  assert.equal(await download.text(), 'document ' + a);
+  assert.equal((await post('artifacts/delete', { projectId, versionId: a, kind: 'report', name: 'notes.md' })).status, 200);
+  assert.equal((await getDetail(a)).patchLinks.length, 0);
+  assert.equal(harness.ctx.store.db.prepare('SELECT 1 FROM report_labels WHERE scan_id=?').get(labels.scanId), undefined);
+  assert.equal((await getDetail(b)).patchLinks.length, 1);
+  assert.equal((await getDetail(b)).scans[0].id, two.scans[0].id);
+  const empty = await make('v3');
+  assert.equal((await post('versions/delete', { projectId, versionId: empty })).status, 200);
+  assert.equal((await getDetail()).project.version, 'v2.0');
+  assert.equal((await post('release', { ...link, versionId: a })).status, 400);
+  assert.equal((await post('release', { ...link, versionId: b })).status, 200);
+  assert.equal((await getDetail()).versions[0].productVersionId, b);
 });

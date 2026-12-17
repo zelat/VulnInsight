@@ -67,7 +67,7 @@ export function ProjectsPage({ user }: ProjectsPageProps) {
       [
         project.name,
         project.product,
-        project.version,
+        ...(project.versionNumbers ?? [project.version]),
         project.team,
         project.owner,
         project.blockerReason,
@@ -117,7 +117,7 @@ export function ProjectsPage({ user }: ProjectsPageProps) {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="min-w-0">
         <h1 className="text-xl font-semibold tracking-tight">项目管理</h1>
         <p className="mt-1 text-xs text-muted-foreground">
@@ -184,7 +184,7 @@ export function ProjectsPage({ user }: ProjectsPageProps) {
         <div className="rounded-xl border border-border bg-card p-5">
           <EmptyState
             title="还没有项目"
-            description="创建第一个项目后，即可在项目工作区中使用 AI 助手推进漏洞扫描、补丁制作与验证发布。"
+            description="创建第一个项目后，即可在项目工作区中使用 AI 协作推进漏洞扫描、补丁制作与验证发布。"
             action={
               <Button size="sm" onClick={openCreate}>
                 <Plus className="h-3.5 w-3.5" />
@@ -315,7 +315,9 @@ function ProjectRow({
 }) {
   const currentIndex = stageIndex(project.pipelineStage);
   const stageLabel = PIPELINE_STAGE_LABELS[project.pipelineStage] ?? project.pipelineStage;
-  const productLine = [project.product, project.version].filter(Boolean).join(' · ');
+  const numbers = project.versionNumbers ?? (project.version ? [project.version] : []);
+  const productLine = [project.product, numbers[0], numbers.length > 1 && `共 ${numbers.length} 个版本`]
+    .filter(Boolean).join(' · ');
   const delayed = project.lifecycleStatus === 'delayed';
 
   return (
@@ -329,7 +331,7 @@ function ProjectRow({
         >
           {project.name}
         </button>
-        <div className="mt-0.5 max-w-[320px] truncate text-[11px] text-muted-foreground" title={productLine}>
+        <div className="mt-0.5 max-w-[320px] truncate text-[11px] text-muted-foreground" title={[project.product, ...numbers].filter(Boolean).join(' · ')}>
           {productLine || '未填写产品'}
         </div>
       </td>

@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
+import { ProjectDetailPage } from './pages/project-detail-page';
+import { DeliveryList } from './components/projects/delivery-list';
+import { ProjectOverview } from './components/projects/project-overview';
 import type {
-  ConnectorDto,
-  ConnectorJobDto,
-  ConnectorProfileDto,
   DashboardSnapshot,
   OwnerProjectDto,
   ProjectDetailDto,
@@ -83,9 +83,13 @@ function makeOwnerProjects(): OwnerProjectDto[] {
 function makeDetail(project: OwnerProjectDto): ProjectDetailDto {
   return {
     project,
+    selectedVersionId: 'ver1',
+    productVersions: [{ id: 'ver1', projectId: project.id, number: 'v2.1', description: '',
+      createdAt: project.createdAt, updatedAt: project.updatedAt }],
     scans: [
       {
         id: 'scan-1',
+        versionId: 'ver1',
         projectId: project.id,
         fileName: 'scan-report.html',
         format: 'html',
@@ -107,6 +111,7 @@ function makeDetail(project: OwnerProjectDto): ProjectDetailDto {
       reports: [
         {
           name: 'scan-report.html',
+          versionId: 'ver1',
           kind: 'report',
           size: 2048,
           updatedAt: '2026-12-15T01:30:00.000Z',
@@ -115,6 +120,7 @@ function makeDetail(project: OwnerProjectDto): ProjectDetailDto {
       patches: [
         {
           name: 'fix-demo.patch',
+          versionId: 'ver1',
           kind: 'patch',
           size: 512,
           updatedAt: '2026-12-15T02:00:00.000Z',
@@ -126,6 +132,7 @@ function makeDetail(project: OwnerProjectDto): ProjectDetailDto {
         id: 1,
         projectId: project.id,
         patchFile: 'fix-demo.patch',
+        versionId: 'ver1',
         reportFile: 'scan-report.html',
         createdAt: '2026-12-15T02:05:00.000Z',
       },
@@ -221,113 +228,10 @@ const UNCONFIGURED_AI = {
   hint: '请在后端 .env 中配置 DSH_HOME，然后重启服务。',
 };
 
-const NESSUS_CONNECTOR: ConnectorDto = {
-  name: 'Nessus',
-  slug: 'nessus',
-  version: '0.2.0',
-  image: 'ghcr.io/oasm-platform/connector-nessus:0.2.0',
-  author: 'oasm-platform',
-  shortDescription: 'Tenable Nessus 漏洞扫描连接器',
-  description: '通过 Nessus 扫描网络目标并回传漏洞发现。',
-  capabilities: [
-    {
-      name: 'vulnerabilities',
-      targetTypes: ['domain', 'ip', 'cidr'],
-      inputsSchema: {
-        type: 'object',
-        required: ['target'],
-        properties: {
-          target: {
-            type: 'string',
-            title: 'Scan target',
-            format: 'uri',
-            'ui:placeholder': 'https://example.com',
-            description: 'Target URL or hostname to scan.',
-          },
-        },
-      },
-    },
-  ],
-  configSchema: {
-    type: 'object',
-    required: ['url', 'accessKey', 'secretKey'],
-    properties: {
-      url: { type: 'string', title: 'Nessus URL', format: 'uri', 'ui:placeholder': 'https://nessus.local:8834' },
-      accessKey: { type: 'string', title: 'API access key' },
-      secretKey: { type: 'string', title: 'API secret key', 'ui:widget': 'password' },
-      disableTlsChecks: { type: 'boolean', title: 'Disable TLS checks' },
-    },
-  },
-  resourceDefaults: { cpu: '500m', memory: '512Mi', timeoutSeconds: 600 },
-  logo: '',
-};
-
-const TRIVY_CONNECTOR: ConnectorDto = {
-  name: 'Trivy',
-  slug: 'trivy',
-  version: '0.77.0',
-  image: 'ghcr.io/oasm-platform/connector-trivy:0.77.0',
-  author: 'oasm-platform',
-  shortDescription: 'Trivy 代码仓库漏洞与配置扫描',
-  description: '扫描 Git 仓库依赖与配置风险。',
-  capabilities: [
-    {
-      name: 'vulnerabilities',
-      targetTypes: ['git_org'],
-      inputsSchema: {
-        type: 'object',
-        required: ['repository'],
-        properties: {
-          repository: {
-            type: 'string',
-            title: 'Repository',
-            format: 'uri',
-            'ui:placeholder': 'https://github.com/acme/repo.git',
-          },
-          token: { type: 'string', title: 'Token', 'ui:widget': 'password' },
-        },
-      },
-    },
-  ],
-  configSchema: {
-    type: 'object',
-    properties: {
-      scanners: { type: 'array', title: 'Scanners', default: ['vuln', 'misconfig'], items: { type: 'string', enum: ['vuln', 'misconfig', 'secret'] } },
-      severity: { type: 'array', title: 'Severity', default: ['high', 'critical'], items: { type: 'string', enum: ['info', 'low', 'medium', 'high', 'critical'] } },
-      ignoreUnfixed: { type: 'boolean', title: 'Ignore unfixed', default: false },
-      skipDirs: { type: 'array', title: 'Skip directories', default: [], items: { type: 'string' } },
-    },
-  },
-  resourceDefaults: { cpu: '1000m', memory: '2048Mi', timeoutSeconds: 1800 },
-  logo: '',
-};
-
 function installFetch(options: { me?: typeof ADMIN | typeof NORMAL } = {}) {
   const me = options.me ?? ADMIN;
   const dedupProjects = makeOwnerProjects();
-  const connectorProfiles: ConnectorProfileDto[] = [
-    {
-      id: 11,
-      connectorSlug: 'nessus',
-      name: '默认 Nessus',
-      config: { url: 'https://nessus.demo:8834', accessKey: 'ak', secretKey: '', disableTlsChecks: false },
-      configuredSecrets: ['secretKey'],
-      isDefault: true,
-      createdAt: '2026-12-15T02:00:00.000Z',
-      updatedAt: '2026-12-15T02:00:00.000Z',
-    },
-    {
-      id: 12,
-      connectorSlug: 'trivy',
-      name: '默认 Trivy',
-      config: { scanners: ['vuln'], severity: ['high'], ignoreUnfixed: false, skipDirs: [] },
-      configuredSecrets: [],
-      isDefault: true,
-      createdAt: '2026-12-15T02:00:00.000Z',
-      updatedAt: '2026-12-15T02:00:00.000Z',
-    },
-  ];
-  const connectorJobs: ConnectorJobDto[] = [];
+  const versions: ProjectDetailDto['productVersions'] = [];
   const delayedAfterRemind: ProjectDto = {
     ...DELAYED_PROJECT,
     lastRemindedAt: '2026-12-15T08:00:00.000Z',
@@ -353,6 +257,11 @@ function installFetch(options: { me?: typeof ADMIN | typeof NORMAL } = {}) {
     if (url.startsWith('/api/admin/projects/remind')) {
       return json({ project: delayedAfterRemind });
     }
+    if (url === '/api/admin/harness') return json({
+      profile: 'sdk', provider: 'deepseek-official', model: 'demo', revision: '1',
+      changes: method === 'POST' ? [{ id: 1, actor: 'admin', action: '添加', name: 'docs', recordedAt: new Date().toISOString() }] : [],
+      mcp: method === 'POST' ? [body] : [], skills: [], plugins: [{ name: 'skill-office', enabled: true }],
+    });
     if (url === '/api/ai/status' || url === '/api/user/ai/status') {
       return json(UNCONFIGURED_AI);
     }
@@ -396,109 +305,28 @@ function installFetch(options: { me?: typeof ADMIN | typeof NORMAL } = {}) {
       };
       return json({ project: updated });
     }
+    if (url === '/api/user/projects/versions/create' && method === 'POST') {
+      const version = {
+        id: 'ver2', projectId: String(body.projectId), number: String(body.number),
+        description: String(body.description), createdAt: '2026-12-13', updatedAt: '2026-12-13',
+      };
+      versions.push(version);
+      return json({ version }, 201);
+    }
+    if (url === '/api/user/projects/ai-version' && method === 'POST') return json({ ok: true });
     if (url.startsWith('/api/user/projects/detail')) {
-      const id = new URL(`http://localhost${url}`).searchParams.get('id') ?? '';
+      const query = new URL(`http://localhost${url}`).searchParams;
+      const id = query.get('id') ?? '';
       const found = dedupProjects.find((item) => item.id === id) ?? dedupProjects[0]!;
-      return json({
-        ...makeDetail(found),
-        connectorJobs: connectorJobs.filter((job) => job.projectId === found.id),
-      });
-    }
-    if (url === '/api/user/connectors' && method === 'GET') {
-      return json({ connectors: [NESSUS_CONNECTOR, TRIVY_CONNECTOR], warnings: [] });
-    }
-    if (url.startsWith('/api/user/connectors/profiles') && method === 'GET') {
-      const slug = new URL(`http://localhost${url}`).searchParams.get('slug');
-      return json({
-        profiles: slug
-          ? connectorProfiles.filter((item) => item.connectorSlug === slug)
-          : connectorProfiles,
-      });
-    }
-    if (url === '/api/user/connectors/profiles/create' && method === 'POST') {
-      const slug = String(body.connectorSlug ?? 'nessus');
-      const config = { ...((body.config as Record<string, unknown>) ?? {}) };
-      const secretKeys = slug === 'nessus' ? ['secretKey'] : [];
-      for (const key of secretKeys) {
-        if (config[key]) config[key] = '';
+      const detail = makeDetail(found);
+      detail.productVersions.unshift(...versions.filter(v => v.projectId === found.id));
+      if (query.get('versionId') === 'ver2') {
+        detail.selectedVersionId = 'ver2';
+        detail.artifacts = { reports: [], patches: [] };
+        detail.scans = [];
+        detail.patchLinks = [];
       }
-      const created: ConnectorProfileDto = {
-        id: 100 + connectorProfiles.length,
-        connectorSlug: slug,
-        name: String(body.name ?? '配置'),
-        config,
-        configuredSecrets: slug === 'nessus' && body.config ? ['secretKey'] : [],
-        isDefault: body.isDefault === true || !connectorProfiles.some((item) => item.connectorSlug === slug),
-        createdAt: '2026-12-15T03:00:00.000Z',
-        updatedAt: '2026-12-15T03:00:00.000Z',
-      };
-      if (created.isDefault) {
-        for (const item of connectorProfiles) {
-          if (item.connectorSlug === slug) item.isDefault = false;
-        }
-      }
-      connectorProfiles.push(created);
-      return json({ profile: created }, 201);
-    }
-    if (url === '/api/user/connectors/profiles/update' && method === 'POST') {
-      const id = Number(body.id);
-      const existing = connectorProfiles.find((item) => item.id === id);
-      if (!existing) return json({ error: '配置档案不存在' }, 404);
-      if (typeof body.name === 'string') existing.name = body.name;
-      if (typeof body.isDefault === 'boolean') {
-        if (body.isDefault) {
-          for (const item of connectorProfiles) {
-            if (item.connectorSlug === existing.connectorSlug) item.isDefault = false;
-          }
-        }
-        existing.isDefault = body.isDefault;
-      }
-      existing.updatedAt = '2026-12-15T03:10:00.000Z';
-      return json({ profile: existing });
-    }
-    if (url === '/api/user/connectors/profiles/delete' && method === 'POST') {
-      const index = connectorProfiles.findIndex((item) => item.id === Number(body.id));
-      if (index >= 0) connectorProfiles.splice(index, 1);
-      return json({ ok: true });
-    }
-    if (url === '/api/user/connectors/jobs' && method === 'POST') {
-      const slug = String(body.connectorSlug ?? 'nessus');
-      const profile = connectorProfiles.find((item) => item.id === Number(body.profileId));
-      const inputs: Record<string, string> = {};
-      for (const [key, value] of Object.entries(
-        (body.inputs as Record<string, unknown>) ?? {},
-      )) {
-        inputs[key] = typeof value === 'string' ? value : JSON.stringify(value);
-      }
-      const job: ConnectorJobDto = {
-        id: `job-${connectorJobs.length + 1}`,
-        projectId: String(body.projectId ?? ''),
-        connectorSlug: slug,
-        profileId: profile?.id ?? null,
-        profileName: profile?.name ?? '',
-        inputs,
-        status: 'succeeded',
-        findingsCount: 3,
-        severity: { critical: 1, high: 1, medium: 1, low: 0, info: 0 },
-        error: '',
-        reportFile: `${slug}-scan-job-${connectorJobs.length + 1}.json`,
-        startedAt: '2026-12-15T03:00:00.000Z',
-        finishedAt: '2026-12-15T03:01:00.000Z',
-        createdAt: '2026-12-15T03:00:00.000Z',
-        updatedAt: '2026-12-15T03:01:00.000Z',
-      };
-      connectorJobs.unshift(job);
-      return json({ job }, 202);
-    }
-    if (url.startsWith('/api/user/connectors/jobs') && method === 'GET') {
-      const projectId = new URL(`http://localhost${url}`).searchParams.get('projectId') ?? '';
-      return json({ jobs: connectorJobs.filter((job) => job.projectId === projectId) });
-    }
-    if (url === '/api/user/connectors/jobs/cancel' && method === 'POST') {
-      const job = connectorJobs.find((item) => item.id === String(body.jobId));
-      if (!job) return json({ error: '任务不存在' }, 404);
-      job.status = 'canceled';
-      return json({ job });
+      return json(detail);
     }
     if (url === '/api/user/projects/release' && method === 'POST') {
       const id = String(body.projectId ?? '');
@@ -581,7 +409,9 @@ describe('VulnSight app', () => {
     render(<App />);
 
     expect(await screen.findByText('项目监控看板 · 统一掌握项目状态与延期风险')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '一键填入' }));
+    expect(screen.queryByText('一键填入')).toBeNull();
+    fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'admin' } });
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'test-only' } });
     expect((screen.getByLabelText('用户名') as HTMLInputElement).value).toBe('admin');
 
     const loginButtons = screen.getAllByRole('button', { name: '登录' });
@@ -592,7 +422,29 @@ describe('VulnSight app', () => {
     expect(screen.getByText('延期 5 天')).toBeTruthy();
   });
 
-  it('supports KPI drilldown, remind action and the AI panel missing-config state', async () => {
+  it('manages Harness settings from the admin navigation', async () => {
+    localStorage.setItem('vulnsight_token', 'tok');
+    window.location.hash = '#/harness';
+    installFetch();
+    render(<App />);
+    expect(await screen.findByRole('link', { name: 'Harness 配置' })).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: '添加 MCP 服务器' }));
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'docs' } });
+    expect(screen.getByRole('dialog').textContent).toContain('连接方式');
+    expect(screen.getByRole('radio', { name: 'URL', checked: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(screen.getByRole('alert').textContent).toContain('HTTPS');
+    fireEvent.change(screen.getByLabelText('URL', { selector: 'input[type=url]' }), { target: { value: 'https://example.com/mcp' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(await screen.findByText('https://example.com')).toBeTruthy();
+    expect(screen.queryByText('https://example.com/mcp')).toBeNull();
+    fireEvent.click(screen.getByText(/MCP 变更记录/));
+    expect(screen.getByText('操作人 admin')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^插件/ }));
+    expect(screen.getByText('办公文档技能')).toBeTruthy();
+  });
+
+  it('supports KPI drilldown, remind action without global AI controls', async () => {
     localStorage.setItem('vulnsight_token', 'tok');
     const fetchMock = installFetch();
     render(<App />);
@@ -622,9 +474,8 @@ describe('VulnSight app', () => {
     );
     expect(await screen.findByText(/已催办/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'AI 助手' }));
-    expect(await screen.findByText('DSH 运行时尚未配置')).toBeTruthy();
-    expect(screen.getByText(/缺少：DSH_HOME/)).toBeTruthy();
+    expect(screen.queryByTitle('AI 助手')).toBeNull();
+    expect(screen.queryByRole('button', { name: /AI 助手/ })).toBeNull();
   });
 
   it('lets non-admin users manage their own projects and hides the admin entry', async () => {
@@ -636,6 +487,7 @@ describe('VulnSight app', () => {
     expect(await screen.findByText('进行中项目')).toBeTruthy();
     expect(screen.queryByRole('link', { name: '项目监控看板' })).toBeNull();
 
+    expect(screen.queryByTitle('Harness 配置')).toBeNull();
     const search = screen.getByLabelText('搜索项目');
     fireEvent.change(search, { target: { value: '已完成' } });
     expect(screen.queryByText('进行中项目')).toBeNull();
@@ -644,6 +496,8 @@ describe('VulnSight app', () => {
     fireEvent.change(search, { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByLabelText('版本')).toBeNull();
+    expect(within(dialog).queryByLabelText('待处理任务量')).toBeNull();
     fireEvent.change(
       dialog.querySelector('input[placeholder="例如：支付网关安全加固"]')!,
       { target: { value: '新项目A' } },
@@ -664,6 +518,81 @@ describe('VulnSight app', () => {
     expect(await screen.findByRole('heading', { name: '项目管理' })).toBeTruthy();
   });
 
+  it('switches the combined file list when creating and selecting a version', async () => {
+    localStorage.setItem('vulnsight_token', 'tok');
+    window.location.hash = '#/projects/p1';
+    installFetch({ me: NORMAL });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '扫描与交付' }));
+    expect(screen.getByText('scan-report.html')).toBeTruthy();
+    await waitFor(() => expect((screen.getByLabelText('当前版本') as HTMLSelectElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: '新建版本' }));
+    fireEvent.change(screen.getByLabelText('版本号'), { target: { value: '2.2.0' } });
+    fireEvent.click(screen.getByRole('button', { name: '创建版本' }));
+    const current = screen.getByLabelText('当前版本') as HTMLSelectElement;
+    await waitFor(() => expect(current.value).toBe('ver2'));
+    expect(screen.queryByText('scan-report.html')).toBeNull();
+    expect(screen.queryByText('fix-demo.patch')).toBeNull();
+    expect(screen.getByText('当前版本暂无报告或补丁')).toBeTruthy();
+    expect(screen.getByText(/DSH 通过 MCP 和 Skill/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '项目概览' }));
+    const versions = within(screen.getByRole('list', { name: '项目版本' }));
+    expect(versions.getAllByRole('listitem')).toHaveLength(2);
+    fireEvent.click(versions.getByRole('button', { name: '切换版本' }));
+    await waitFor(() => expect(current.value).toBe('ver1'));
+    fireEvent.click(screen.getByRole('button', { name: '扫描与交付' }));
+    expect(screen.getByText('scan-report.html')).toBeTruthy();
+    expect(screen.getByText('fix-demo.patch')).toBeTruthy();
+  });
+
+  it('keeps version management visible for an empty project', () => {
+    const project = toOwner(DELAYED_PROJECT);
+    project.testEnv = { name: '', url: '', sshUsername: '', sshPassword: '', remark: '' };
+    const edit = vi.fn();
+    render(<ProjectOverview project={project} stageBusy={null}
+      versionManager={{ versions: [], selectedId: '', busy: false, onSelect: vi.fn(), onEdit: vi.fn(), onDelete: vi.fn() }}
+      onStageChange={vi.fn()} onEditEnvironment={edit} />);
+
+    expect(screen.getByRole('heading', { name: '版本管理' })).toBeTruthy();
+    expect(screen.getByText('暂无产品版本')).toBeTruthy();
+    expect(screen.getByText('延期 5 天')).toBeTruthy();
+    expect(screen.queryByText('SSH 用户名')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '配置测试环境' }));
+    expect(edit).toHaveBeenCalledOnce();
+  });
+
+  it('keeps project navigation mounted while DSH displays a conversation below it', async () => {
+    installFetch({ me: ADMIN });
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    const post = vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {});
+    render(<ProjectDetailPage projectId="p1" nativeChat />);
+    const chat = await screen.findByRole('button', { name: 'AI 协作' });
+    const version = screen.getByLabelText('当前版本');
+    fireEvent.click(chat);
+    const host = new URL(window.location.origin);
+    host.port = '3080';
+    await waitFor(() => expect(post).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'vulninsight:open-chat', projectId: 'p1' }), host.origin,
+    ));
+    const request = post.mock.calls.find(([data]) => data.type === 'vulninsight:open-chat')![0];
+    const ready = (requestId: string) => fireEvent(window, new MessageEvent('message', {
+      source: window.parent, origin: host.origin, data: { ...request, requestId, type: 'vulninsight:chat-ready' },
+    }));
+    ready('stale');
+    expect(screen.getByText('正在打开项目对话…')).toBeTruthy();
+    ready(request.requestId);
+    expect(post).toHaveBeenCalledWith({ ...request, type: 'vulninsight:chat-layout', height: expect.any(Number) }, host.origin);
+    expect(screen.queryByText('正在打开项目对话…')).toBeNull();
+    expect(chat.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByLabelText('当前版本')).toBe(version);
+    fireEvent.click(screen.getByRole('button', { name: '扫描与交付' }));
+    expect(post).toHaveBeenCalledWith({ ...request, type: 'vulninsight:cancel-chat' }, host.origin);
+    expect(await screen.findByRole('table', { name: '扫描与交付清单' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '项目概览' }));
+    expect(await screen.findByRole('heading', { name: '版本管理' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'AI 协作' })).toBe(chat);
+  });
+
   it('renders project detail sections, stage update, release flow and AI session history', async () => {
     localStorage.setItem('vulnsight_token', 'tok');
     window.location.hash = '#/projects/p1';
@@ -673,16 +602,47 @@ describe('VulnSight app', () => {
     expect(await screen.findByRole('heading', { name: '进行中项目' })).toBeTruthy();
     expect(screen.getByText('漏洞处理流程')).toBeTruthy();
     expect(screen.getByText('测试环境')).toBeTruthy();
-    expect(screen.getByText('扫描记录')).toBeTruthy();
-    expect(screen.getByText('报告与补丁产物')).toBeTruthy();
-    expect(screen.getByText('版本与发布')).toBeTruthy();
-    expect(screen.getByText('全量扫描任务')).toBeTruthy();
-    expect(screen.getAllByText('scan-report.html').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('fix-demo.patch').length).toBeGreaterThan(0);
-    expect(screen.getByText('流程阶段更新为「漏洞验证」')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '扫描与交付' })).toBeNull();
+    expect(screen.queryByText('变更记录')).toBeNull();
+    expect(screen.queryByText('流程阶段更新为「漏洞验证」')).toBeNull();
+    const sections = within(screen.getByRole('group', { name: '项目分区' }));
+    expect(sections.getAllByRole('button').map(button => button.textContent)).toEqual([
+      '项目概览', '扫描与交付', 'AI 协作',
+    ]);
+    expect(screen.getByRole('heading', { name: '版本管理' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '编辑版本 v2.1' }));
+    expect((screen.getByLabelText('版本号') as HTMLInputElement).value).toBe('v2.1');
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.click(screen.getByRole('button', { name: '删除版本 v2.1' }));
+    expect(screen.getByRole('dialog').textContent).toContain('确认删除版本');
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.getByRole('button', { name: '漏洞扫描' }).getAttribute('aria-current')).toBe('step');
+    fireEvent.click(screen.getByRole('button', { name: '编辑环境' }));
+    expect(document.activeElement).toBe(within(screen.getByRole('dialog')).getByLabelText('环境名称'));
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.click(screen.getByRole('button', { name: '显示密码' }));
+    expect(screen.getByRole('button', { name: '隐藏密码' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '扫描与交付' }));
+    const table = within(screen.getByRole('table', { name: '扫描与交付清单' }));
+    expect(table.getAllByRole('columnheader').map(h => h.textContent)).toEqual([
+      '版本号', '扫描日期', '扫描工具', '漏扫报告', '系统补丁',
+    ]);
+    expect(table.getAllByRole('row')).toHaveLength(2);
+    expect(table.getByText('2026-12-15')).toBeTruthy();
+    expect(table.getByText('scan-report.html')).toBeTruthy();
+    expect(table.getByText('fix-demo.patch')).toBeTruthy();
+    expect(screen.queryByText('连接器扫描')).toBeNull();
+    expect(screen.queryByRole('button', { name: /上传报告|上传补丁/ })).toBeNull();
+    expect(document.querySelector('input[type="file"]')).toBeNull();
+    expect(fetchMock.mock.calls.some(([path]) => String(path).startsWith('/api/user/connectors'))).toBe(false);
+    expect(screen.queryByRole('heading', { name: '项目会话' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'AI 协作' }));
+    expect(screen.getByRole('heading', { name: '项目会话' })).toBeTruthy();
     expect(await screen.findByText('帮我分析当前扫描报告')).toBeTruthy();
     expect(await screen.findByText('DSH 运行时尚未配置')).toBeTruthy();
 
+    fireEvent.click(screen.getByRole('button', { name: '项目概览' }));
+    expect(screen.getByRole('button', { name: '显示密码' })).toBeTruthy();
     const patchStageButton = screen
       .getAllByRole('button')
       .find((button) => button.textContent?.includes('补丁制作'));
@@ -708,86 +668,55 @@ describe('VulnSight app', () => {
         fetchMock.mock.calls.some(([input]) => String(input) === '/api/user/projects/release'),
       ).toBe(true),
     );
-    expect(await screen.findByText(/项目已发布（v3）/)).toBeTruthy();
+    expect(await screen.findByText(/项目已发布（v2.1）/)).toBeTruthy();
   });
 
-  it('shows connectors page and creates a Nessus profile with secret', async () => {
+  it('renders DSH project panels without a second login or the portal sidebar', async () => {
+    window.history.replaceState(null, '', '/?shell=dsh#/projects');
+    try {
+      installFetch();
+      render(<App />);
+      // The host sign-in has already set the project session cookie.
+      expect(await screen.findByRole('heading', { name: '项目管理' })).toBeTruthy();
+      expect(screen.queryByRole('navigation')).toBeNull();
+      expect(screen.getByRole('button', { name: '退出登录' })).toBeTruthy();
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('routes retired connector links to projects without a connector menu', async () => {
     localStorage.setItem('vulnsight_token', 'tok');
     window.location.hash = '#/connectors';
-    const fetchMock = installFetch({ me: NORMAL });
+    installFetch();
     render(<App />);
-
-    expect(await screen.findByRole('heading', { name: '连接器' })).toBeTruthy();
-    expect(await screen.findByText('默认 Nessus')).toBeTruthy();
-    expect(screen.getAllByText('Nessus').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Trivy').length).toBeGreaterThan(0);
-    expect(screen.getByText('Trivy 代码仓库漏洞与配置扫描')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: '新建配置档案' }));
-    const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('新建 Nessus 配置档案');
-
-    fireEvent.change(dialog.querySelector('#connector-profile-name')!, {
-      target: { value: 'Nessus 生产' },
-    });
-    fireEvent.change(dialog.querySelector('#profile-nessus-url')!, {
-      target: { value: 'https://nessus.prod:8834' },
-    });
-    fireEvent.change(dialog.querySelector('#profile-nessus-accessKey')!, {
-      target: { value: 'prod-ak' },
-    });
-    fireEvent.change(dialog.querySelector('#profile-nessus-secretKey')!, {
-      target: { value: 'prod-secret' },
-    });
-    fireEvent.click(within(dialog).getByRole('button', { name: '创建配置档案' }));
-
-    await waitFor(() =>
-      expect(
-        fetchMock.mock.calls.some(
-          ([input, init]) =>
-            String(input) === '/api/user/connectors/profiles/create' &&
-            String(init?.body ?? '').includes('"connectorSlug":"nessus"') &&
-            String(init?.body ?? '').includes('"secretKey":"prod-secret"'),
-        ),
-      ).toBe(true),
-    );
-    expect(await screen.findByText('Nessus 生产')).toBeTruthy();
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByRole('heading', { name: '项目管理' })).toBeTruthy();
+    expect(screen.queryByTitle('连接器')).toBeNull();
   });
 
-  it('starts a Nessus connector job from project detail', async () => {
-    localStorage.setItem('vulnsight_token', 'tok');
-    window.location.hash = '#/projects/p1';
-    const fetchMock = installFetch({ me: NORMAL });
-    render(<App />);
+  it('groups multiple patches under a report and retains standalone files without mixing versions', () => {
+    const detail = makeDetail(toOwner(PROJECTS[0]!));
+    const patch = detail.artifacts.patches[0]!;
+    detail.artifacts.patches.push({ ...patch, name: 'extra.zip' }, { ...patch, name: 'pending.zip' },
+      { ...patch, name: 'other-version.zip', versionId: 'ver2' });
+    detail.artifacts.reports.push({ ...detail.artifacts.reports[0]!, name: 'attachment.pdf' });
+    detail.patchLinks.push({ ...detail.patchLinks[0]!, id: 2, patchFile: 'extra.zip' });
+    detail.scans[0]!.scanTool = '内部审计';
+    detail.scans[0]!.scanDate = '2026-12-10';
+    const unlink = vi.fn();
+    render(<DeliveryList detail={detail} version={detail.productVersions[0]!} busy={false}
+      refresh={vi.fn()} onOpen={vi.fn()} onDownload={vi.fn()} onDelete={vi.fn()} onUnlink={unlink} />);
 
-    expect(await screen.findByRole('heading', { name: '进行中项目' })).toBeTruthy();
-    fireEvent.click(await screen.findByRole('button', { name: 'Nessus 扫描' }));
-
-    const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('发起连接器扫描');
-    expect(dialog.textContent).toContain('进行中项目');
-
-    fireEvent.change(dialog.querySelector('#inputs-nessus-target')!, {
-      target: { value: 'https://target.example' },
-    });
-    const startButton = within(dialog).getByRole('button', { name: '开始扫描' }) as HTMLButtonElement;
-    await waitFor(() => expect(startButton.disabled).toBe(false));
-    fireEvent.click(startButton);
-
-    await waitFor(() =>
-      expect(
-        fetchMock.mock.calls.some(
-          ([input, init]) =>
-            String(input) === '/api/user/connectors/jobs' &&
-            String(init?.body ?? '').includes('"connectorSlug":"nessus"') &&
-            String(init?.body ?? '').includes('"profileId":11') &&
-            String(init?.body ?? '').includes('"target":"https://target.example"'),
-        ),
-      ).toBe(true),
-    );
-    expect(await screen.findByText(/已发起 Nessus 扫描/)).toBeTruthy();
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(await screen.findByText('发现 3 项风险')).toBeTruthy();
+    const rows = screen.getAllByRole('row');
+    expect(rows).toHaveLength(4);
+    const report = within(rows[1]!);
+    for (const text of ['v2.1', '2026-12-10', '内部审计', 'scan-report.html', 'fix-demo.patch', 'extra.zip']) {
+      expect(report.getByText(text)).toBeTruthy();
+    }
+    expect(within(rows[2]!).getByText('attachment.pdf')).toBeTruthy();
+    expect(within(rows[3]!).getByText('pending.zip')).toBeTruthy();
+    expect(screen.queryByText('other-version.zip')).toBeNull();
+    fireEvent.click(report.getByRole('button', { name: '解除 scan-report.html 与 extra.zip 的关联' }));
+    expect(unlink).toHaveBeenCalledWith(detail.patchLinks[1]);
   });
 });

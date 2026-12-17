@@ -1,6 +1,5 @@
 import type {
   AiStatus,
-  ArtifactFileDto,
   ConnectorDto,
   ConnectorJobDto,
   ConnectorProfileDto,
@@ -8,6 +7,7 @@ import type {
   OwnerProjectDto,
   PatchLinkDto,
   ProjectDetailDto,
+  ProductVersionDto,
   ProjectDto,
   ProjectSessionDto,
   ProjectVersionDto,
@@ -86,14 +86,15 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export interface AuthResponse {
+  workbenchPort?: number;
   token: string;
   user: UserDto;
 }
 
-export async function login(username: string, password: string): Promise<AuthResponse> {
+export async function login(username: string, password: string, workbench = false, newPassword?: string): Promise<AuthResponse> {
   const data = await request<AuthResponse>('/api/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, workbench, newPassword }),
   });
   setToken(data.token);
   return data;
@@ -109,11 +110,7 @@ export async function register(username: string, password: string): Promise<Auth
 }
 
 export async function logout(): Promise<void> {
-  try {
-    await request('/api/auth/logout', { method: 'POST' });
-  } catch {
-    // local logout still proceeds
-  }
+  await request('/api/auth/logout', { method: 'POST' });
   setToken(null);
 }
 
@@ -147,7 +144,6 @@ export function fetchUserAiStatus(): Promise<AiStatus> {
 export interface ProjectWritePayload {
   name?: string;
   product?: string;
-  version?: string;
   status?: string;
   team?: string;
   owner?: string;
@@ -196,71 +192,75 @@ export async function deleteProject(id: string): Promise<void> {
   });
 }
 
-export function fetchProjectDetail(id: string): Promise<ProjectDetailDto> {
-  return request<ProjectDetailDto>(`/api/user/projects/detail?id=${encodeURIComponent(id)}`);
+export function fetchProjectDetail(id: string, versionId?: string): Promise<ProjectDetailDto> {
+  const query = new URLSearchParams({ id });
+  if (versionId) query.set('versionId', versionId);
+  return request<ProjectDetailDto>(`/api/user/projects/detail?${query}`);
 }
 
-export async function uploadArtifact(
-  projectId: string,
-  kind: 'report' | 'patch',
-  fileName: string,
-  contentBase64: string,
-): Promise<{ artifact: ArtifactFileDto; scans?: ScanRecordDto[] }> {
-  return request<{ artifact: ArtifactFileDto; scans?: ScanRecordDto[] }>(
-    '/api/user/projects/artifacts/upload',
-    {
-      method: 'POST',
-      body: JSON.stringify({ projectId, kind, fileName, contentBase64 }),
-    },
-  );
+export async function saveProductVersion(projectId: string, number: string, description: string, versionId?: string) {
+  const action = versionId ? 'update' : 'create';
+  const result = await request<{ version: ProductVersionDto }>(`/api/user/projects/versions/${action}`, {
+    method: 'POST', body: JSON.stringify({ projectId, versionId, number, description }),
+  });
+  return result.version;
 }
 
-export async function deleteScan(projectId: string, scanId: string): Promise<void> {
-  await request('/api/user/projects/scans/delete', {
+export async function deleteProductVersion(projectId: string, versionId: string) {
+  await request('/api/user/projects/versions/delete', {
+    method: 'POST', body: JSON.stringify({ projectId, versionId }),
+  });
+}
+
+export async function saveReportLabels(scan: ScanRecordDto, scanDate: string, scanTool: string) {
+  await request('/api/user/projects/scans/labels', {
     method: 'POST',
-    body: JSON.stringify({ projectId, scanId }),
+    body: JSON.stringify({ projectId: scan.projectId, versionId: scan.versionId, scanId: scan.id, scanDate, scanTool }),
   });
 }
 
 export async function deleteArtifact(
   projectId: string,
+  versionId: string,
   kind: 'report' | 'patch',
   name: string,
 ): Promise<void> {
   await request('/api/user/projects/artifacts/delete', {
     method: 'POST',
-    body: JSON.stringify({ projectId, kind, name }),
+    body: JSON.stringify({ projectId, versionId, kind, name }),
   });
 }
 
 export async function addPatchLink(
   projectId: string,
+  versionId: string,
   patchFile: string,
   reportFile: string,
 ): Promise<PatchLinkDto> {
   const data = await request<{ link: PatchLinkDto }>('/api/user/projects/patch-links/add', {
     method: 'POST',
-    body: JSON.stringify({ projectId, patchFile, reportFile }),
+    body: JSON.stringify({ projectId, versionId, patchFile, reportFile }),
   });
   return data.link;
 }
 
-export async function removePatchLink(projectId: string, linkId: number): Promise<void> {
+export async function removePatchLink(projectId: string, versionId: string, linkId: number): Promise<void> {
   await request('/api/user/projects/patch-links/remove', {
     method: 'POST',
-    body: JSON.stringify({ projectId, linkId }),
+    body: JSON.stringify({ projectId, versionId, linkId }),
   });
 }
 
 export async function releaseProject(
   projectId: string,
+  versionId: string,
   payload: { patchFile?: string; reportFile?: string; note?: string },
 ): Promise<{ project: OwnerProjectDto; version: ProjectVersionDto }> {
   return request<{ project: OwnerProjectDto; version: ProjectVersionDto }>(
     '/api/user/projects/release',
     {
       method: 'POST',
-      body: JSON.stringify({ projectId, ...payload }),
+      body: JSON.stringify({ projectId, versionId, ...payload }),
     },
   );
 }
@@ -282,11 +282,12 @@ export async function fetchProjectSessions(projectId: string): Promise<ProjectSe
 
 export async function fetchArtifactBlob(
   projectId: string,
+  versionId: string,
   kind: 'report' | 'patch',
   name: string,
   inline = false,
 ): Promise<{ blob: Blob; contentType: string }> {
-  const query = new URLSearchParams({ id: projectId, kind, name });
+  const query = new URLSearchParams({ id: projectId, versionId, kind, name });
   if (inline) query.set('inline', '1');
   let response: Response;
   try {
@@ -318,39 +319,6 @@ export async function fetchConnectorProfiles(slug?: string): Promise<ConnectorPr
     `/api/user/connectors/profiles${query}`,
   );
   return data.profiles;
-}
-
-export async function createConnectorProfile(payload: {
-  connectorSlug: string;
-  name: string;
-  config: Record<string, unknown>;
-  isDefault?: boolean;
-}): Promise<ConnectorProfileDto> {
-  const data = await request<{ profile: ConnectorProfileDto }>(
-    '/api/user/connectors/profiles/create',
-    { method: 'POST', body: JSON.stringify(payload) },
-  );
-  return data.profile;
-}
-
-export async function updateConnectorProfile(payload: {
-  id: number;
-  name?: string;
-  config?: Record<string, unknown>;
-  isDefault?: boolean;
-}): Promise<ConnectorProfileDto> {
-  const data = await request<{ profile: ConnectorProfileDto }>(
-    '/api/user/connectors/profiles/update',
-    { method: 'POST', body: JSON.stringify(payload) },
-  );
-  return data.profile;
-}
-
-export async function deleteConnectorProfile(id: number): Promise<void> {
-  await request('/api/user/connectors/profiles/delete', {
-    method: 'POST',
-    body: JSON.stringify({ id }),
-  });
 }
 
 export async function startConnectorJob(payload: {
@@ -491,16 +459,58 @@ export function streamChat(
   );
 }
 
+export function selectProjectAiVersion(projectId: string, versionId: string, signal: AbortSignal) {
+  return request('/api/user/projects/ai-version', {
+    method: 'POST', signal, body: JSON.stringify({ projectId, versionId: versionId || undefined }),
+  });
+}
+
 export function streamProjectChat(
   projectId: string,
   message: string,
   sessionId: string | null,
   onDelta: (text: string) => void,
+  versionId?: string,
 ): Promise<ChatStreamResult> {
   return streamSseChat(
     '/api/user/ai/chat',
-    { projectId, message, sessionId: sessionId ?? undefined },
+    { projectId, versionId: versionId || undefined, message, sessionId: sessionId ?? undefined },
     sessionId,
     onDelta,
   );
+}
+
+export interface HarnessEntry {
+  features?: string[];
+  name: string;
+  enabled?: boolean;
+  external?: boolean;
+  url?: string;
+  description?: string;
+  body?: string;
+}
+
+export interface HarnessSettings {
+  changes: { id: number; actor: string; name: string; action: string; recordedAt: string }[];
+  profile: string;
+  provider: string;
+  model: string;
+  revision: string;
+  mcp: HarnessEntry[];
+  skills: HarnessEntry[];
+  plugins: HarnessEntry[];
+}
+
+export function fetchHarnessSettings() {
+  return request<HarnessSettings>('/api/admin/harness');
+}
+
+export function updateHarnessSettings(change: HarnessEntry & {
+  kind: 'mcp' | 'skills' | 'plugins';
+  revision: string;
+  remove?: boolean;
+}) {
+  return request<HarnessSettings>('/api/admin/harness', {
+    method: 'POST', body: JSON.stringify(change),
+  });
 }

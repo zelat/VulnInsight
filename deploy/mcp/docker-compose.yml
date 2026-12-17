@@ -1,0 +1,41 @@
+name: vulninsight-mcp
+
+services:
+  mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: vulninsight-mcp-demo:1.0.0
+    init: true
+    restart: unless-stopped
+    environment:
+      MCP_HTTP_HOST: "0.0.0.0"
+      MCP_HTTP_PORT: "8790"
+      TZ: "${MCP_TIMEZONE:-Asia/Shanghai}"
+    ports:
+      - "127.0.0.1:${MCP_PORT:-8790}:8790"
+    networks:
+      - mcp-edge
+    healthcheck:
+      test: ["CMD", "node", "healthcheck.mjs"]
+      interval: 30s
+      timeout: 6s
+      retries: 5
+      start_period: 15s
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,nodev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  mcp-edge:
+    driver: bridge

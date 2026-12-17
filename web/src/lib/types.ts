@@ -29,6 +29,7 @@ export interface TestEnvDto {
 }
 
 export interface OwnerProjectDto extends ProjectDto {
+  versionNumbers?: string[];
   description: string;
   pipelineStage: PipelineStage;
   stageUpdatedAt: string;
@@ -91,6 +92,9 @@ export interface SeverityCounts {
 }
 
 export interface ScanRecordDto {
+  scanDate?: string;
+  scanTool?: string;
+  versionId: string;
   id: string;
   projectId: string;
   fileName: string;
@@ -110,6 +114,7 @@ export interface ScanRecordDto {
 }
 
 export interface ArtifactFileDto {
+  versionId: string;
   name: string;
   kind: 'report' | 'patch';
   size: number;
@@ -117,6 +122,7 @@ export interface ArtifactFileDto {
 }
 
 export interface PatchLinkDto {
+  versionId: string;
   id: number;
   projectId: string;
   patchFile: string;
@@ -124,7 +130,17 @@ export interface PatchLinkDto {
   createdAt: string;
 }
 
+export interface ProductVersionDto {
+  id: string;
+  projectId: string;
+  number: string;
+  description: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ProjectVersionDto {
+  productVersionId?: string;
   id: number;
   projectId: string;
   seq: number;
@@ -154,6 +170,8 @@ export interface SessionMessageDto {
 }
 
 export interface ProjectDetailDto {
+  productVersions: ProductVersionDto[];
+  selectedVersionId: string | null;
   project: OwnerProjectDto;
   scans: ScanRecordDto[];
   artifacts: {

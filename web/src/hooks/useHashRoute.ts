@@ -3,8 +3,8 @@ import { useEffect, useState } from 'react';
 export type AppRoute =
   | { name: 'root' }
   | { name: 'admin' }
+  | { name: 'harness' }
   | { name: 'projects' }
-  | { name: 'connectors' }
   | { name: 'project-detail'; id: string }
   | { name: 'unknown' };
 
@@ -12,9 +12,10 @@ export function parseHash(hash: string): AppRoute {
   const raw = hash.replace(/^#/, '').trim();
   const path = raw.startsWith('/') ? raw : `/${raw}`;
   if (path === '/' || path === '') return { name: 'root' };
+  if (path === '/harness' || path === '/harness/') return { name: 'harness' };
   if (path === '/admin' || path === '/admin/') return { name: 'admin' };
   if (path === '/projects' || path === '/projects/') return { name: 'projects' };
-  if (path === '/connectors' || path === '/connectors/') return { name: 'connectors' };
+  if (path === '/connectors' || path === '/connectors/') return { name: 'projects' };
   const detail = /^\/projects\/([^/?#]+)\/?$/.exec(path);
   if (detail?.[1]) {
     try {
