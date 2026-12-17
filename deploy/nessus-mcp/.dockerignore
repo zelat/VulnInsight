@@ -1,4 +1,7 @@
 **
 !Dockerfile
+!package.json
+!package-lock.json
 !healthcheck.mjs
 !server.mjs
+!nessus-reports.mjs

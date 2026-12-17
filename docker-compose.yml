@@ -22,7 +22,7 @@ services:
     image: vulninsight-app:local
     environment:
       PORT: "${PORT:-8787}"
-      DSH_WEB_PORT: "${DSH_WEB_PORT:-3080}"
+      DSH_WEB_PORT: "${DSH_WEB_PORT:-3081}"
       SESSION_SECRET: "${SESSION_SECRET:-}"
       NANOBOT_ADMIN_USERNAMES: "${NANOBOT_ADMIN_USERNAMES:-}"
       DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
@@ -33,7 +33,7 @@ services:
       DSH_HOME: /app/server/data/dsh-sdk
       TZ: "${TZ:-Asia/Shanghai}"
     ports:
-      - "127.0.0.1:${DSH_WEB_PORT:-3080}:${DSH_WEB_PORT:-3080}"
+      - "127.0.0.1:${DSH_WEB_PORT:-3081}:${DSH_WEB_PORT:-3081}"
       - "127.0.0.1:${PORT:-8787}:${PORT:-8787}"
     volumes:
       - app-data:/app/server/data
@@ -49,6 +49,10 @@ services:
     build:
       context: ./deploy/nessus-mcp
     image: vulninsight-nessus-mcp-mock:5b71a1c-http
+    environment:
+      NESSUS_URL: "${NESSUS_URL:-}"
+      NESSUS_ACCESS_KEY: "${NESSUS_ACCESS_KEY:-}"
+      NESSUS_SECRET_KEY: "${NESSUS_SECRET_KEY:-}"
     ports:
       - "127.0.0.1:${NESSUS_MCP_PORT:-8791}:8791"
     healthcheck:

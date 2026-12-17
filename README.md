@@ -18,7 +18,7 @@ docker compose ps
 
 默认访问 [VulnInsight 工作台](http://127.0.0.1:3080/)，API 端口为 8787。如果本机已经运行一套，启动时可以换用其他端口，例如 `PORT=18787 DSH_WEB_PORT=13080 docker compose up -d --build --wait`。Docker 仅发布宿主机回环地址。首次登录与下文的本地部署使用同一套账号初始化规则。
 
-同一 Compose 文件也启动 [Nessus MCP 离线模拟容器](deploy/nessus-mcp/README.md)。该服务通过 Streamable HTTP 提供只读模拟报告。宿主机上的 Agent 使用 `http://127.0.0.1:8791/mcp`，同一 Compose 网络中的 Agent 使用 `http://nessus-mcp:8791/mcp`。容器内的 DSH 需要手动添加 MCP 地址。
+同一 Compose 文件也启动 [Nessus MCP 只读报告服务](deploy/nessus-mcp/README.md)。该服务通过 Streamable HTTP 提供报告汇总，默认使用模拟数据。在根目录 `.env` 配置 `NESSUS_URL`、`NESSUS_ACCESS_KEY`、`NESSUS_SECRET_KEY` 后，可以读取已有扫描记录的状态和严重级别汇总。宿主机上的 Agent 使用 `http://127.0.0.1:8791/mcp`，同一 Compose 网络中的 Agent 使用 `http://nessus-mcp:8791/mcp`。容器内的 DSH 需要手动添加 MCP 地址。
 
 执行 `docker compose logs -f` 查看日志，使用 `docker compose down` 停止并保留数据卷。更新代码后重新执行 `docker compose up -d --build --wait`。
 

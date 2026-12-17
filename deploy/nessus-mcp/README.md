@@ -1,6 +1,20 @@
-# Nessus MCP 模拟报告服务
+# Nessus MCP 只读报告服务
 
-本服务使用 [Nessus MCP Server 的上游模拟数据](https://github.com/Cyreslab-AI/nessus-mcp-server/tree/5b71a1cde23e4af88fd5d5465aa32b334be36f88)，提供只读的 `list_scans` 和 `get_scan_results`。镜像仅包含示例数据和读取接口，无法连接真实 Nessus 或启动扫描。首次构建镜像需要访问 GitHub 和 npm。
+默认使用 [Nessus MCP Server 的上游模拟数据](https://github.com/Cyreslab-AI/nessus-mcp-server/tree/5b71a1cde23e4af88fd5d5465aa32b334be36f88)。连接真实 Nessus 后，`list_scans` 返回已存在的扫描 ID 和状态，`get_scan_results` 返回该记录按严重级别统计的插件条目数。服务只提供汇总查询。
+
+## 配置真实 Nessus
+
+在仓库根目录的 `.env` 填写这三个变量。Docker Compose 只将它们传给 `nessus-mcp` 服务。
+
+```dotenv
+NESSUS_URL=https://your-nessus-instance:8834
+NESSUS_ACCESS_KEY=your-access-key
+NESSUS_SECRET_KEY=your-secret-key
+```
+
+使用有权限查看所需扫描记录的凭据。实例地址需要能从容器访问，并通过 HTTPS 证书校验。三个变量全部留空时使用模拟模式。密钥保存在本地 `.env`，无需填进 Agent 的 MCP 配置。
+
+如果 Nessus 证书由内部 CA 签发，可在 Compose 覆盖文件中为 `nessus-mcp` 只读挂载该 CA 的 PEM 文件，并将 `NODE_EXTRA_CA_CERTS` 指向容器内的 PEM 路径。
 
 ## 启动与检查
 
@@ -10,6 +24,10 @@
 docker compose up -d --build --wait nessus-mcp
 curl -fsS http://127.0.0.1:8791/health
 ```
+
+健康接口中的 `mode` 会显示 `mock` 或 `readonly`。接口反映 MCP 进程状态，首次查询时才验证 Nessus 连接和读取权限。
+
+镜像从固定提交提取模拟数据，并用本目录的锁文件安装 MCP SDK 和 Zod。若无缓存构建报错，可先执行 `docker compose --progress plain build --no-cache nessus-mcp`，查看完整的 npm 错误。该命令只构建镜像。
 
 ## Agent 连接地址
 
