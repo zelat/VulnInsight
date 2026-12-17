@@ -1,19 +1,28 @@
-FROM node:24-alpine AS fixtures
-WORKDIR /fixtures
-ADD --checksum=sha256:a58d9fcf9f18eedec2f00cc1cf480e64fc7692f1f16c0a8cf378a45179bb2ff2 https://codeload.github.com/Cyreslab-AI/nessus-mcp-server/tar.gz/5b71a1cde23e4af88fd5d5465aa32b334be36f88 /tmp/nessus-mcp.tar.gz
-RUN tar -xzf /tmp/nessus-mcp.tar.gz --strip-components=1 \
-  'nessus-mcp-server-5b71a1cde23e4af88fd5d5465aa32b334be36f88/src/mock-data.ts' \
-  'nessus-mcp-server-5b71a1cde23e4af88fd5d5465aa32b334be36f88/LICENSE'
+# Built from Cyreslab-AI/nessus-mcp-server commit 5b71a1c plus local
+# policy-file tools (inspect/modify/validate .nessus policies).
+FROM node:24-alpine AS build
+WORKDIR /src
+COPY package.json package-lock.json tsconfig.json ./
+RUN --mount=type=cache,id=vulninsight-nessus-npm,target=/root/.npm \
+  npm ci --include=dev --ignore-scripts --no-audit --no-fund --prefer-offline
+COPY src ./src
+RUN npm run build
 
 FROM node:24-alpine
 WORKDIR /app
 ENV NODE_ENV=production
+RUN --mount=type=cache,id=vulninsight-nessus-gateway-npm,target=/root/.npm \
+  npm install --global --ignore-scripts --no-audit --no-fund --prefer-offline supergateway@4.5.0
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,id=vulninsight-nessus-npm,target=/root/.npm \
   npm ci --omit=dev --ignore-scripts --no-audit --no-fund --prefer-offline
-COPY --from=fixtures /fixtures/LICENSE ./UPSTREAM-LICENSE
-COPY --from=fixtures /fixtures/src/mock-data.ts ./mock-data.ts
-COPY server.mjs nessus-reports.mjs healthcheck.mjs ./
+COPY --from=build /src/build ./build
+COPY healthcheck.mjs ./
 USER node
 EXPOSE 8791
-CMD ["node", "server.mjs"]
+CMD ["supergateway", \
+  "--stdio", "node /app/build/index.js", \
+  "--outputTransport", "streamableHttp", \
+  "--host", "0.0.0.0", "--port", "8791", \
+  "--streamableHttpPath", "/mcp", "--stateful", "--sessionTimeout", "1800000", \
+  "--healthEndpoint", "/health", "--healthCheck", "server"]

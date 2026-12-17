@@ -48,11 +48,16 @@ services:
     <<: *service-defaults
     build:
       context: ./deploy/nessus-mcp
-    image: vulninsight-nessus-mcp-mock:5b71a1c-http
+    image: vulninsight-nessus-mcp:5b71a1c-http
     environment:
       NESSUS_URL: "${NESSUS_URL:-}"
       NESSUS_ACCESS_KEY: "${NESSUS_ACCESS_KEY:-}"
       NESSUS_SECRET_KEY: "${NESSUS_SECRET_KEY:-}"
+      NESSUS_ALLOW_SELF_SIGNED: "${NESSUS_ALLOW_SELF_SIGNED:-}"
+      NESSUS_POLICY_DIR: "/app/policies"
+    volumes:
+      # 宿主机 Nessus 策略目录（.nessus 文件），容器内 node 用户需有读写权限
+      - "${NESSUS_POLICY_HOST_DIR:-./policies}:/app/policies"
     ports:
       - "127.0.0.1:${NESSUS_MCP_PORT:-8791}:8791"
     healthcheck:

@@ -1,7 +1,8 @@
 **
 !Dockerfile
+!healthcheck.mjs
 !package.json
 !package-lock.json
-!healthcheck.mjs
-!server.mjs
-!nessus-reports.mjs
+!tsconfig.json
+!src
+!src/**
