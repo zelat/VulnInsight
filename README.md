@@ -2,17 +2,79 @@
 
 工作台使用 [DeepSeek Harness Web](https://github.com/deepseek-ai/deepseek-harness) 和本地插件 `@vulnsight/projects`。DSH 负责侧栏、会话和设置。项目管理与监控看板使用原有 React 页面、Express API 和 SQLite 数据。
 
-## 本地启动
+## 安装与部署
 
-建议使用与锁定的 DSH 版本兼容的 Node.js 24.22.3 或更高的 24.x 版本。首次使用运行 `npm ci`。如需设置模型和项目参数，可参考 [.env.example](.env.example)，已有 `.env` 请保留。
+### 1. 准备依赖
 
-- 开发时运行 `npm run dev`，同时启动 DSH、项目 API 和 Vite。
-- 使用构建产物时先运行 `npm run build`，再运行 `npm start`。项目 API 同时提供静态页面。
-- 打开 [VulnInsight 工作台](http://127.0.0.1:3080/)，使用项目账号和密码登录。无需 DSH 登录链接或远程配对。升级后原登录状态失效，需要重新登录。
-- 数据库管理员进入本机工作台。如果账号仍用演示密码，首次登录工作台会要求更换为至少 12 位的个人密码。请先在可信的本机环境完成设置。
-- 普通账号进入个人项目管理。通过环境变量授予的看板管理员权限不授予本机工作台所有者权限。
-- 在项目页面右上角退出账号，会同时撤销当前浏览器的工作台和项目登录。API 及 Web 服务仅监听本机回环地址。
-- 在启动终端按 Ctrl+C 结束服务。
+建议在 Linux 或 Windows WSL2（Ubuntu）上运行。应用用户需要对数据目录有读写权限。
+
+| 依赖 | 用途 |
+| --- | --- |
+| Git | 克隆或更新项目代码 |
+| Node.js 24.22.3 或更高的 24.x 版本，以及随附的 npm | 工作台、API、前端构建 |
+| DeepSeek API Key 或已配置的 DSH 模型凭据 | 使用 AI 协作时需要 |
+| pnpm | 可选。通过 DSH 插件管理器安装 npm 插件时使用 |
+| Docker Engine 和 Docker Compose v2 | 可选。运行仓库内独立的 MCP 示例服务时使用 |
+
+在仓库根目录运行 `npm ci`，会按 `package-lock.json` 安装前端、API 和项目锁定的 DeepSeek Harness。数据库使用 Node.js 内置的 `node:sqlite`，无需安装数据库服务或全局 DSH。保留开发依赖以便构建前端和服务端，`npm start` 也会使用其中的 `concurrently`。
+
+在 Ubuntu 上可通过 `sudo apt update && sudo apt install -y git curl` 安装 Git 和 curl。已有 nvm 时可执行 `nvm install 24` 和 `nvm use 24`，再用 `node --version` 确认满足上述版本要求。
+
+### 2. 获取代码与配置
+
+```sh
+git clone https://github.com/zelat/VulnInsight.git
+cd VulnInsight
+node --version
+npm --version
+npm ci --include=dev
+test -f .env || cp .env.example .env
+```
+
+编辑仓库根目录的 `.env`。项目也会读取 `server/.env`，同名变量优先使用启动进程的环境，其次是 `server/.env`。
+
+| 配置 | 填写说明 |
+| --- | --- |
+| `SESSION_SECRET` | 换成自己的随机密钥。可运行 `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` 生成 |
+| `DEEPSEEK_API_KEY` | 使用 DeepSeek 模型时填写。已有 DSH 模型凭据可以继续使用。暂时只用项目管理时可以留空 |
+| `DEEPSEEK_BASE_URL` | 使用自定义模型服务地址时填写 |
+| `DSH_HOME` | 独立项目页和普通账号的 SDK 对话使用。需要时填可写的绝对路径，例如 `/home/alice/VulnInsight/server/data/dsh-sdk`。只用 DSH Web 工作台时将示例占位路径清空 |
+| `DSH_PROFILE` | SDK 配置档案，默认 `sdk` |
+| `DSH_WEB_HOME` | Web 工作台的配置与会话目录，默认 `server/data/dsh-web`，启动时自动创建 |
+| `DSH_WEB_PORT` / `PORT` | 工作台和 API 端口，默认分别为 3080 和 8787，需使用不同端口。开发时还需空出 5173 |
+| `DB_PATH` / `WORKSPACE_ROOT` | SQLite 文件及项目工作区目录。默认分别位于 `server/data/vulnsight.db` 和 `server/data/workspaces`。迁移到其他磁盘时建议填写绝对路径 |
+
+### 3. 启动与检查
+
+开发时执行 `npm run dev`，同时启动 DSH、API 和 Vite。按构建产物部署时，在仓库根目录执行以下命令，API 会一并提供静态页面。
+
+```sh
+npm run build
+npm start
+```
+
+浏览器打开 [VulnInsight 工作台](http://127.0.0.1:3080/)。全新数据库的初始账号为 `admin`，初始密码为 `Admin@12345`。首次使用该密码进入工作台时，按提示设置至少 12 位的新密码。已有数据库使用原账号和密码。普通账号登录后进入个人项目管理。
+
+在另一个终端验证 API 和工作台。默认端口下 API 健康接口返回包含 `"ok":true` 的 JSON，工作台在未登录时返回 HTTP 303 跳转到登录页。
+
+```sh
+curl -fsS http://127.0.0.1:8787/api/health
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3080/
+```
+
+### 4. 部署到另一台机器
+
+在服务器端执行相同的安装和构建步骤。工作台和 API 仅监听服务器的 `127.0.0.1`。从另一台电脑使用 SSH 端口转发，需同时转发工作台和静态页面所在的 API 端口。以下示例使用默认端口，在浏览器所在电脑执行。
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:3080:127.0.0.1:3080 \
+  -L 127.0.0.1:8787:127.0.0.1:8787 user@your-server
+```
+
+保持 SSH 会话运行，然后在本机打开 [VulnInsight 工作台](http://127.0.0.1:3080/)。修改了端口时，转发规则和浏览器地址也要使用对应端口。
+
+前台运行时按 Ctrl+C 停止。长期运行可用 systemd 管理 `npm start`，将工作目录设为仓库根目录，并让服务账户的 `PATH` 包含 Node.js 和 npm。更新前停止服务并备份数据库、项目工作区、DSH 数据目录和 `.env`。更新代码后重新执行 `npm ci --include=dev` 和 `npm run build`，再启动服务。
 
 ## 集成方式
 
