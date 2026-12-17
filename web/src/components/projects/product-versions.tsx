@@ -1,8 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import { Check, Pencil, Tags, Trash2 } from 'lucide-react';
+import { Check, Loader2, Pencil, Tag, Tags, Trash2, Workflow } from 'lucide-react';
 import { ApiError, saveProductVersion } from '../../lib/api';
-import type { ProductVersionDto } from '../../lib/types';
-import { cn, formatDateTime } from '../../lib/utils';
+import { PIPELINE_STAGE_LABELS, PIPELINE_STAGES, stageIndex } from '../../lib/projects';
+import type { PipelineStage, ProductVersionDto } from '../../lib/types';
+import { cn, formatDateTime, formatNumber } from '../../lib/utils';
+import { Card } from '../ui/card';
 import { Button } from '../ui/button';
 import { Dialog } from '../ui/dialog';
 import { Input, Textarea } from '../ui/input';
@@ -16,7 +18,21 @@ export interface ProductVersionsProps {
   onDelete: (version: ProductVersionDto) => void;
 }
 
-export function ProductVersions({ versions, selectedId, busy, onSelect, onEdit, onDelete }: ProductVersionsProps) {
+export function ProductVersions(props: ProductVersionsProps) {
+  return (
+    <Card className="flex min-w-0 flex-col p-4 @2xl:px-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-[15px] font-semibold">
+          <Tag className="size-[17px] text-primary" aria-hidden />版本管理
+        </h2>
+        <span className="text-xs text-muted-foreground">共 {formatNumber(props.versions.length)} 个版本</span>
+      </div>
+      <VersionRows {...props} />
+    </Card>
+  );
+}
+
+function VersionRows({ versions, selectedId, busy, onSelect, onEdit, onDelete }: ProductVersionsProps) {
   if (!versions.length) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-2 py-6 text-center">
@@ -39,6 +55,9 @@ export function ProductVersions({ versions, selectedId, busy, onSelect, onEdit, 
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <h3 className="text-sm font-semibold">{version.number}</h3>
+                <span className="rounded bg-muted px-2 py-0.5 text-xs text-foreground">
+                  流程状态：{PIPELINE_STAGE_LABELS[version.pipelineStage]}
+                </span>
                 {selected && (
                   <span className="inline-flex items-center gap-1 text-xs text-primary">
                     <Check className="size-3.5" />当前版本
@@ -71,6 +90,69 @@ export function ProductVersions({ versions, selectedId, busy, onSelect, onEdit, 
         );
       })}
     </ul>
+  );
+}
+
+export function VersionWorkflow({ version, busy, stageBusy, onStageChange }: {
+  version: ProductVersionDto;
+  busy: boolean;
+  stageBusy: PipelineStage | null;
+  onStageChange: (stage: PipelineStage) => void;
+}) {
+  const current = stageIndex(version.pipelineStage);
+  return (
+    <Card className="p-4 @2xl:px-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-[15px] font-semibold">
+          <Workflow className="size-[17px] text-primary" aria-hidden />漏洞处理流程 · {version.number}
+        </h2>
+        <span className="text-xs tabular-nums text-muted-foreground">
+          <span className="hidden @md:inline">阶段更新于 </span>{formatDateTime(version.stageUpdatedAt)}
+        </span>
+      </div>
+      <ol className="mt-4 -mx-2 grid grid-cols-5 @sm:mx-0" aria-label="版本阶段">
+        {PIPELINE_STAGES.map((stage, index) => {
+          const done = index < current;
+          const active = index === current;
+          return (
+            <li key={stage.value} className="relative min-w-0">
+              {index > 0 && (
+                <span aria-hidden className={cn(
+                  'pointer-events-none absolute top-[15px] right-[calc(50%+22px)] h-0.5 w-[calc(100%-44px)]',
+                  index <= current ? 'bg-primary/65' : 'bg-border',
+                )} />
+              )}
+              <button
+                type="button"
+                className="group flex w-full flex-col items-center rounded-lg pb-1 text-center focus-visible:outline-primary enabled:hover:text-primary disabled:cursor-default"
+                title={active ? stage.description : `切换到${stage.label} · ${stage.description}`}
+                aria-current={active ? 'step' : undefined}
+                aria-label={stage.label}
+                disabled={busy || active}
+                onClick={() => onStageChange(stage.value)}
+              >
+                <span className={cn(
+                  'grid size-8 place-items-center rounded-full border text-[13px] font-semibold transition-colors',
+                  !active && 'group-hover:border-primary group-hover:text-primary',
+                  active ? 'border-primary bg-primary text-primary-foreground ring-4 ring-primary/15'
+                    : done ? 'border-primary/15 bg-primary/10 text-primary'
+                      : 'border-border bg-muted/60 text-muted-foreground',
+                )}>
+                  {stageBusy === stage.value ? <Loader2 className="size-4 animate-spin" />
+                    : done ? <Check className="size-4" strokeWidth={2.5} /> : index + 1}
+                </span>
+                <span className={cn('mt-2.5 text-xs @md:text-sm', active ? 'font-semibold text-primary' : 'font-medium')}>
+                  {stage.label}
+                </span>
+                <span className="mt-1 hidden text-xs text-muted-foreground @min-[760px]:block">
+                  {stage.description}
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+    </Card>
   );
 }
 

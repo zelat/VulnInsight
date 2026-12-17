@@ -1,10 +1,12 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { normalizePipelineStage } from './types.js';
 import type {
   ConnectorJobRow,
   ConnectorProfileRow,
   PatchLinkDto,
+  PipelineStage,
   ProjectRow,
   ProjectSessionDto,
   ProductVersionDto,
@@ -353,6 +355,33 @@ export class Store {
             AND project_id IN (SELECT id FROM product_versions);
         `);
       }
+      if (!hasColumn('product_versions', 'pipeline_stage')) {
+        this.db.exec(`
+          ALTER TABLE product_versions ADD COLUMN pipeline_stage TEXT NOT NULL DEFAULT 'vuln_scan';
+          ALTER TABLE product_versions ADD COLUMN stage_updated_at TEXT NOT NULL DEFAULT '';
+          UPDATE product_versions SET stage_updated_at = created_at;
+
+          WITH releases AS (
+            SELECT product_version_id, project_id, MAX(created_at) AS released_at
+            FROM project_versions WHERE action = 'release' AND product_version_id IS NOT NULL
+            GROUP BY project_id, product_version_id
+          )
+          UPDATE product_versions AS v SET pipeline_stage = 'release', stage_updated_at = r.released_at
+          FROM releases r WHERE v.id = r.product_version_id AND v.project_id = r.project_id;
+
+          -- Attribute the former project-wide phase to one version. Explicit
+          -- release history identifies its version, otherwise use the latest version.
+          UPDATE product_versions AS v SET pipeline_stage = p.pipeline_stage,
+            stage_updated_at = coalesce(nullif(p.stage_updated_at, ''), p.updated_at)
+          FROM portal_projects p
+          WHERE v.project_id = p.id AND v.id = coalesce(
+            (SELECT h.product_version_id FROM project_versions h
+             WHERE h.project_id = p.id AND h.action IN ('stage', 'release') ORDER BY h.seq DESC LIMIT 1),
+            (SELECT latest.id FROM product_versions latest WHERE latest.project_id = p.id
+             ORDER BY latest.id = latest.project_id, latest.rowid DESC LIMIT 1)
+          );
+        `);
+      }
     });
   }
 
@@ -454,7 +483,9 @@ export class Store {
       );
     if (row.version.trim()) {
       this.saveProductVersion({ id: row.id, projectId: row.id, number: row.version.trim(),
-        description: '', createdAt: row.createdAt, updatedAt: row.updatedAt });
+        description: '', createdAt: row.createdAt, updatedAt: row.updatedAt,
+        pipelineStage: normalizePipelineStage(row.pipelineStage ?? '') ?? 'vuln_scan',
+        stageUpdatedAt: row.stageUpdatedAt ?? row.updatedAt });
     }
     return this.findProject(row.id)!;
   }
@@ -543,20 +574,32 @@ export class Store {
   }
 
   listProductVersions(projectId: string): ProductVersionDto[] {
-    return this.db.prepare(`
-      SELECT id, project_id AS projectId, number, description, created_at AS createdAt, updated_at AS updatedAt
+    const versions = this.db.prepare(`
+      SELECT id, project_id AS projectId, number, description, created_at AS createdAt, updated_at AS updatedAt,
+        pipeline_stage AS pipelineStage, stage_updated_at AS stageUpdatedAt
       FROM product_versions WHERE project_id = ? ORDER BY id=project_id, rowid DESC
     `).all(projectId) as unknown as ProductVersionDto[];
+    return versions.map(version => ({
+      ...version, pipelineStage: normalizePipelineStage(version.pipelineStage) ?? 'vuln_scan',
+    }));
   }
 
   saveProductVersion(version: ProductVersionDto) {
     this.db.prepare(`
-      INSERT INTO product_versions (id, project_id, number, description, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO product_versions (id, project_id, number, description, created_at, updated_at, pipeline_stage, stage_updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET number=excluded.number, description=excluded.description,
         updated_at=excluded.updated_at WHERE product_versions.project_id = excluded.project_id
-    `).run(version.id, version.projectId, version.number, version.description, version.createdAt, version.updatedAt);
+    `).run(version.id, version.projectId, version.number, version.description, version.createdAt, version.updatedAt,
+      version.pipelineStage, version.stageUpdatedAt);
     this.refreshLatestVersion(version.projectId, version.updatedAt);
+  }
+
+  setProductVersionStage(projectId: string, versionId: string, stage: PipelineStage, now: string) {
+    this.db.prepare(`
+      UPDATE product_versions SET pipeline_stage=?, stage_updated_at=?, updated_at=?
+      WHERE project_id=? AND id=?
+    `).run(stage, now, now, projectId, versionId);
   }
 
   deleteProductVersion(projectId: string, versionId: string, now: string) {
@@ -1137,11 +1180,12 @@ export class Store {
     return Number(result.changes) || 0;
   }
 
-  transaction(fn: () => void): void {
+  transaction<T>(fn: () => T): T {
     this.db.exec('BEGIN');
     try {
-      fn();
+      const result = fn();
       this.db.exec('COMMIT');
+      return result;
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;

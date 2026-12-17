@@ -85,7 +85,8 @@ function makeDetail(project: OwnerProjectDto): ProjectDetailDto {
     project,
     selectedVersionId: 'ver1',
     productVersions: [{ id: 'ver1', projectId: project.id, number: 'v2.1', description: '',
-      createdAt: project.createdAt, updatedAt: project.updatedAt }],
+      createdAt: project.createdAt, updatedAt: project.updatedAt,
+      pipelineStage: 'vuln_scan', stageUpdatedAt: project.createdAt }],
     scans: [
       {
         id: 'scan-1',
@@ -309,10 +310,12 @@ function installFetch(options: { me?: typeof ADMIN | typeof NORMAL } = {}) {
       const version = {
         id: 'ver2', projectId: String(body.projectId), number: String(body.number),
         description: String(body.description), createdAt: '2026-12-13', updatedAt: '2026-12-13',
+        pipelineStage: 'vuln_scan' as const, stageUpdatedAt: '2026-12-13',
       };
       versions.push(version);
       return json({ version }, 201);
     }
+    if (url === '/api/user/projects/versions/stage' && method === 'POST') return json({ ok: true });
     if (url === '/api/user/projects/ai-version' && method === 'POST') return json({ ok: true });
     if (url.startsWith('/api/user/projects/detail')) {
       const query = new URL(`http://localhost${url}`).searchParams;
@@ -485,6 +488,9 @@ describe('VulnSight app', () => {
 
     expect(await screen.findByRole('heading', { name: '项目管理' })).toBeTruthy();
     expect(await screen.findByText('进行中项目')).toBeTruthy();
+    expect(screen.getAllByRole('columnheader').map(column => column.textContent?.trim())).toEqual([
+      '项目', '负责团队 / 负责人', '计划完成', '操作',
+    ]);
     expect(screen.queryByRole('link', { name: '项目监控看板' })).toBeNull();
 
     expect(screen.queryByTitle('Harness 配置')).toBeNull();
@@ -523,7 +529,7 @@ describe('VulnSight app', () => {
     window.location.hash = '#/projects/p1';
     installFetch({ me: NORMAL });
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: '扫描与交付' }));
+    fireEvent.click(await screen.findByRole('button', { name: '版本列表' }));
     expect(screen.getByText('scan-report.html')).toBeTruthy();
     await waitFor(() => expect((screen.getByLabelText('当前版本') as HTMLSelectElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: '新建版本' }));
@@ -538,9 +544,10 @@ describe('VulnSight app', () => {
     fireEvent.click(screen.getByRole('button', { name: '项目概览' }));
     const versions = within(screen.getByRole('list', { name: '项目版本' }));
     expect(versions.getAllByRole('listitem')).toHaveLength(2);
+    expect(versions.getAllByText('流程状态：漏洞扫描')).toHaveLength(2);
     fireEvent.click(versions.getByRole('button', { name: '切换版本' }));
     await waitFor(() => expect(current.value).toBe('ver1'));
-    fireEvent.click(screen.getByRole('button', { name: '扫描与交付' }));
+    fireEvent.click(screen.getByRole('button', { name: '版本列表' }));
     expect(screen.getByText('scan-report.html')).toBeTruthy();
     expect(screen.getByText('fix-demo.patch')).toBeTruthy();
   });
@@ -549,9 +556,9 @@ describe('VulnSight app', () => {
     const project = toOwner(DELAYED_PROJECT);
     project.testEnv = { name: '', url: '', sshUsername: '', sshPassword: '', remark: '' };
     const edit = vi.fn();
-    render(<ProjectOverview project={project} stageBusy={null}
+    render(<ProjectOverview project={project}
       versionManager={{ versions: [], selectedId: '', busy: false, onSelect: vi.fn(), onEdit: vi.fn(), onDelete: vi.fn() }}
-      onStageChange={vi.fn()} onEditEnvironment={edit} />);
+      onEditEnvironment={edit} />);
 
     expect(screen.getByRole('heading', { name: '版本管理' })).toBeTruthy();
     expect(screen.getByText('暂无产品版本')).toBeTruthy();
@@ -585,7 +592,7 @@ describe('VulnSight app', () => {
     expect(screen.queryByText('正在打开项目对话…')).toBeNull();
     expect(chat.getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByLabelText('当前版本')).toBe(version);
-    fireEvent.click(screen.getByRole('button', { name: '扫描与交付' }));
+    fireEvent.click(screen.getByRole('button', { name: '版本列表' }));
     expect(post).toHaveBeenCalledWith({ ...request, type: 'vulninsight:cancel-chat' }, host.origin);
     expect(await screen.findByRole('table', { name: '扫描与交付清单' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '项目概览' }));
@@ -600,14 +607,13 @@ describe('VulnSight app', () => {
     render(<App />);
 
     expect(await screen.findByRole('heading', { name: '进行中项目' })).toBeTruthy();
-    expect(screen.getByText('漏洞处理流程')).toBeTruthy();
     expect(screen.getByText('测试环境')).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: '扫描与交付' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: '版本列表' })).toBeNull();
     expect(screen.queryByText('变更记录')).toBeNull();
     expect(screen.queryByText('流程阶段更新为「漏洞验证」')).toBeNull();
     const sections = within(screen.getByRole('group', { name: '项目分区' }));
     expect(sections.getAllByRole('button').map(button => button.textContent)).toEqual([
-      '项目概览', '扫描与交付', 'AI 协作',
+      '项目概览', '版本列表', 'AI 协作',
     ]);
     expect(screen.getByRole('heading', { name: '版本管理' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '编辑版本 v2.1' }));
@@ -616,13 +622,12 @@ describe('VulnSight app', () => {
     fireEvent.click(screen.getByRole('button', { name: '删除版本 v2.1' }));
     expect(screen.getByRole('dialog').textContent).toContain('确认删除版本');
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
-    expect(screen.getByRole('button', { name: '漏洞扫描' }).getAttribute('aria-current')).toBe('step');
     fireEvent.click(screen.getByRole('button', { name: '编辑环境' }));
     expect(document.activeElement).toBe(within(screen.getByRole('dialog')).getByLabelText('环境名称'));
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     fireEvent.click(screen.getByRole('button', { name: '显示密码' }));
     expect(screen.getByRole('button', { name: '隐藏密码' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '扫描与交付' }));
+    fireEvent.click(screen.getByRole('button', { name: '版本列表' }));
     const table = within(screen.getByRole('table', { name: '扫描与交付清单' }));
     expect(table.getAllByRole('columnheader').map(h => h.textContent)).toEqual([
       '版本号', '扫描日期', '扫描工具', '漏扫报告', '系统补丁',
@@ -643,23 +648,25 @@ describe('VulnSight app', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '项目概览' }));
     expect(screen.getByRole('button', { name: '显示密码' })).toBeTruthy();
-    const patchStageButton = screen
-      .getAllByRole('button')
-      .find((button) => button.textContent?.includes('补丁制作'));
-    expect(patchStageButton).toBeTruthy();
-    fireEvent.click(patchStageButton!);
+    fireEvent.click(screen.getByRole('button', { name: '版本列表' }));
+    expect(screen.getByRole('heading', { name: '漏洞处理流程 · v2.1' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '漏洞扫描' }).getAttribute('aria-current')).toBe('step');
+    const patchStageButton = screen.getByRole<HTMLButtonElement>('button', { name: '补丁制作' });
+    await waitFor(() => expect(patchStageButton.disabled).toBe(false));
+    fireEvent.click(patchStageButton);
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.some(
           ([input, init]) =>
-            String(input) === '/api/user/projects/update' &&
-            String(init?.body ?? '').includes('"pipelineStage":"patch_dev"'),
+            String(input) === '/api/user/projects/versions/stage' &&
+            String(init?.body ?? '').includes('"pipelineStage":"patch_dev"') &&
+            String(init?.body ?? '').includes('"versionId":"ver1"'),
         ),
       ).toBe(true),
     );
     expect(await screen.findByText(/流程阶段已更新为「补丁制作」/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: '发布项目' }));
+    fireEvent.click(screen.getByRole('button', { name: '发布版本' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('关联补丁产物');
     fireEvent.click(screen.getByRole('button', { name: '确认发布' }));
@@ -668,7 +675,7 @@ describe('VulnSight app', () => {
         fetchMock.mock.calls.some(([input]) => String(input) === '/api/user/projects/release'),
       ).toBe(true),
     );
-    expect(await screen.findByText(/项目已发布（v2.1）/)).toBeTruthy();
+    expect(await screen.findByText(/版本已发布（v2.1）/)).toBeTruthy();
   });
 
   it('renders DSH project panels without a second login or the portal sidebar', async () => {

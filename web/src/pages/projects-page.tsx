@@ -9,18 +9,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ApiError, deleteProject, fetchProjects } from '../lib/api';
-import {
-  PIPELINE_STAGES,
-  PIPELINE_STAGE_LABELS,
-  projectStatusLabel,
-  stageIndex,
-} from '../lib/projects';
 import type { OwnerProjectDto, UserDto } from '../lib/types';
 import { formatNumber, cn } from '../lib/utils';
 import { navigate } from '../hooks/useHashRoute';
 import { Button } from '../components/ui/button';
 import { EmptyState } from '../components/ui/card';
-import { StatusBadge } from '../components/ui/badge';
 import { Input } from '../components/ui/input';
 import { Dialog } from '../components/ui/dialog';
 import { ProjectFormDialog } from '../components/projects/project-form-dialog';
@@ -207,17 +200,11 @@ export function ProjectsPage({ user }: ProjectsPageProps) {
         </div>
       ) : (
         <div className="overflow-x-auto rounded-xl border border-border bg-card">
-          <table className="w-full min-w-[880px] border-collapse text-sm">
+          <table className="w-full min-w-[560px] border-collapse text-sm">
             <thead className="bg-muted/50 text-xs text-muted-foreground">
               <tr>
                 <th scope="col" className="min-w-[220px] px-4 py-2.5 text-left font-medium">
                   项目
-                </th>
-                <th scope="col" className="px-4 py-2.5 text-left font-medium">
-                  状态
-                </th>
-                <th scope="col" className="min-w-[170px] px-4 py-2.5 text-left font-medium">
-                  流程阶段
                 </th>
                 <th scope="col" className="px-4 py-2.5 text-left font-medium">
                   负责团队 / 负责人
@@ -313,8 +300,6 @@ function ProjectRow({
   onEdit: () => void;
   onDelete: () => void;
 }) {
-  const currentIndex = stageIndex(project.pipelineStage);
-  const stageLabel = PIPELINE_STAGE_LABELS[project.pipelineStage] ?? project.pipelineStage;
   const numbers = project.versionNumbers ?? (project.version ? [project.version] : []);
   const productLine = [project.product, numbers[0], numbers.length > 1 && `共 ${numbers.length} 个版本`]
     .filter(Boolean).join(' · ');
@@ -333,35 +318,6 @@ function ProjectRow({
         </button>
         <div className="mt-0.5 max-w-[320px] truncate text-[11px] text-muted-foreground" title={[project.product, ...numbers].filter(Boolean).join(' · ')}>
           {productLine || '未填写产品'}
-        </div>
-      </td>
-      <td className="whitespace-nowrap px-4 py-3 align-middle">
-        <div className="flex flex-col items-start gap-1">
-          <StatusBadge status={project.lifecycleStatus} />
-          <span className="text-[11px] text-muted-foreground">
-            {projectStatusLabel(project.status)}
-          </span>
-        </div>
-      </td>
-      <td className="px-4 py-3 align-middle">
-        <div className="flex w-[140px] items-center justify-between text-[12px] text-foreground/80">
-          <span className="truncate" title={stageLabel}>
-            {stageLabel}
-          </span>
-          <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-            {currentIndex + 1}/{PIPELINE_STAGES.length}
-          </span>
-        </div>
-        <div className="mt-1.5 flex w-[140px] gap-1" aria-hidden>
-          {PIPELINE_STAGES.map((stage, index) => (
-            <span
-              key={stage.value}
-              className={cn(
-                'h-1.5 flex-1 rounded-full',
-                index <= currentIndex ? 'bg-primary' : 'bg-muted',
-              )}
-            />
-          ))}
         </div>
       </td>
       <td className="px-4 py-3 align-middle">

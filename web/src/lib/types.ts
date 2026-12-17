@@ -135,6 +135,8 @@ export interface ProductVersionDto {
   projectId: string;
   number: string;
   description: string;
+  pipelineStage: PipelineStage;
+  stageUpdatedAt: string;
   createdAt: string;
   updatedAt: string;
 }

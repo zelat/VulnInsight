@@ -3,7 +3,7 @@ import { isIP } from 'node:net';
 import { basename, join } from 'node:path';
 import { Store } from './db.js';
 import { toProjectRecord, toUtcDate } from './metrics.js';
-import { normalizePipelineStage, PIPELINE_STAGE_LABELS, type ProjectRow } from './types.js';
+import { PIPELINE_STAGE_LABELS, type ProjectRow } from './types.js';
 import { listArtifacts, scanRowToDto } from './workspace.js';
 
 function safeText(text: string, password: string) {
@@ -47,7 +47,6 @@ export function buildProjectContext(
   const current = versions.find(version => version.id === selectedId) ?? versions[0];
   const versionId = current?.id ?? row.id;
   const prefix = versionId === row.id ? '' : 'versions/' + versionId + '/';
-  const stage = normalizePipelineStage(row.pipeline_stage) ?? 'vuln_scan';
   const files = versionFiles(root, row.id, versionId);
   const reports = new Set(files.reports.map(file => file.name));
   const patches = new Set(files.patches.map(file => file.name));
@@ -61,9 +60,6 @@ export function buildProjectContext(
       ...toProjectRecord(row, toUtcDate(now)),
       version: current?.number ?? '',
       description: row.description,
-      pipelineStage: stage,
-      stageName: PIPELINE_STAGE_LABELS[stage],
-      stageUpdatedAt: row.stage_updated_at || row.updated_at,
       testEnv: {
         name: row.env_name,
         ...environmentAddress(row.test_env_url),
@@ -72,7 +68,7 @@ export function buildProjectContext(
         remark: row.env_remark,
       },
     },
-    currentVersion: current ?? null,
+    currentVersion: current ? { ...current, stageName: PIPELINE_STAGE_LABELS[current.pipelineStage] } : null,
     workspace: { root: '.', reportsDir: prefix + 'reports/', patchesDir: prefix + 'patches/' },
     productVersions: versions,
     artifacts: files,

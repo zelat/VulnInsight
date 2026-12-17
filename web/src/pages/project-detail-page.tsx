@@ -5,7 +5,6 @@ import {
   FolderOpen,
   LayoutDashboard,
   MessagesSquare,
-  Tag,
   Check,
   Loader2,
   Pencil,
@@ -23,26 +22,26 @@ import {
   releaseProject,
   removePatchLink,
   selectProjectAiVersion,
-  updateProject,
+  updateProductVersionStage,
 } from '../lib/api';
 import {
-  PIPELINE_STAGES,
+  PIPELINE_STAGE_LABELS,
   triggerBlobDownload,
 } from '../lib/projects';
 import type {
   ArtifactFileDto,
   ProjectDetailDto,
+  PipelineStage,
   ProductVersionDto,
 } from '../lib/types';
 import { cn } from '../lib/utils';
 import { navigate } from '../hooks/useHashRoute';
 import { Button } from '../components/ui/button';
-import { EmptyState } from '../components/ui/card';
 import { StatusBadge } from '../components/ui/badge';
 import { Dialog } from '../components/ui/dialog';
 import { Select, Textarea } from '../components/ui/input';
 import { ProjectFormDialog } from '../components/projects/project-form-dialog';
-import { ProductVersionDialog } from '../components/projects/product-versions';
+import { ProductVersionDialog, ProductVersions, VersionWorkflow } from '../components/projects/product-versions';
 import { ProjectOverview } from '../components/projects/project-overview';
 import { ProjectAiPanel } from '../components/projects/project-ai-panel';
 import { DeliveryList } from '../components/projects/delivery-list';
@@ -62,7 +61,7 @@ interface ConfirmState {
 export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPageProps) {
   const sections = [
     { name: '项目概览', icon: LayoutDashboard },
-    { name: '扫描与交付', icon: FolderOpen },
+    { name: '版本列表', icon: FolderOpen },
     { name: 'AI 协作', icon: MessagesSquare },
   ] as const;
   const [section, setSection] = useState<(typeof sections)[number]['name']>('项目概览');
@@ -75,7 +74,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [editing, setEditing] = useState<'project' | 'environment' | null>(null);
-  const [stageBusy, setStageBusy] = useState<string | null>(null);
+  const [stageBusy, setStageBusy] = useState<PipelineStage | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [releaseOpen, setReleaseOpen] = useState(false);
@@ -132,7 +131,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
   const versionBusy = refreshing || Boolean(stageBusy || releaseBusy || confirmBusy);
 
   useEffect(() => {
-    if (section !== '扫描与交付' || loading || versionBusy || versionDialog || confirm || releaseOpen) return;
+    if (section !== '版本列表' || loading || versionBusy || versionDialog || confirm || releaseOpen) return;
     const refreshFiles = () => void load(true);
     window.addEventListener('focus', refreshFiles);
     return () => window.removeEventListener('focus', refreshFiles);
@@ -155,23 +154,16 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
     });
   };
 
-  const handleStageChange = async (stage: (typeof PIPELINE_STAGES)[number]) => {
-    if (!project || stageBusy) return;
-    if (project.pipelineStage === stage.value) return;
-    setStageBusy(stage.value);
+  const handleStageChange = async (stage: PipelineStage) => {
+    if (!selectedVersion || versionBusy || selectedVersion.pipelineStage === stage) return;
+    setStageBusy(stage);
     setNotice(null);
     try {
-      await updateProject(project.id, {
-        pipelineStage: stage.value,
-        note: `流程阶段更新为「${stage.label}」`,
-      });
-      await load(true);
-      setNotice({ kind: 'success', text: `流程阶段已更新为「${stage.label}」` });
+      await updateProductVersionStage(projectId, selectedVersion.id, stage);
+      await load(true, selectedVersion.id);
+      setNotice({ kind: 'success', text: `版本「${selectedVersion.number}」的流程阶段已更新为「${PIPELINE_STAGE_LABELS[stage]}」` });
     } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : '更新流程阶段失败',
-      });
+      setNotice({ kind: 'error', text: err instanceof ApiError ? err.message : '更新流程阶段失败' });
     } finally {
       setStageBusy(null);
     }
@@ -261,12 +253,12 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
       await load(true);
       setNotice({
         kind: 'success',
-        text: `项目已发布（${selectedVersion?.number}）`,
+        text: `版本已发布（${selectedVersion?.number}）`,
       });
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof ApiError ? err.message : '发布项目失败',
+        text: err instanceof ApiError ? err.message : '发布版本失败',
       });
     } finally {
       setReleaseBusy(false);
@@ -297,6 +289,14 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
     );
   }
 
+  const versionManager = {
+    versions: detail.productVersions,
+    selectedId: versionId,
+    busy: versionBusy,
+    onSelect: selectVersion,
+    onEdit: setVersionDialog,
+    onDelete: requestDeleteVersion,
+  };
   const reports = detail.artifacts.reports;
   const patches = detail.artifacts.patches;
 
@@ -326,7 +326,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
           </Button>
           <Button size="sm" disabled={!versionId || versionBusy} title={!versionId ? '请先新建版本' : undefined} onClick={() => setReleaseOpen(true)}>
             <Rocket className="size-3.5" />
-            发布项目
+            发布版本
           </Button>
         </div>
       </header>
@@ -365,7 +365,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
               aria-pressed={section === name}
               onClick={() => {
                 setSection(name);
-                if (name === '扫描与交付' && section !== name && !versionBusy) void load(true);
+                if (name === '版本列表' && section !== name && !versionBusy) void load(true);
               }}
               className={cn(
                 '-mb-px inline-flex items-center justify-center gap-1.5 whitespace-nowrap border-b-2 py-2.5 text-xs font-medium transition-colors @sm:px-1 @sm:text-[13px] @xl:px-2 @xl:text-sm',
@@ -396,40 +396,34 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
       </div>
 
       {section === '项目概览' && (
-        <ProjectOverview
-          project={project}
-          versionManager={{
-            versions: detail.productVersions,
-            selectedId: versionId,
-            busy: versionBusy,
-            onSelect: selectVersion,
-            onEdit: setVersionDialog,
-            onDelete: requestDeleteVersion,
-          }}
-          stageBusy={stageBusy}
-          onStageChange={handleStageChange}
-          onEditEnvironment={() => setEditing('environment')}
-        />
+        <ProjectOverview project={project} versionManager={versionManager}
+          onEditEnvironment={() => setEditing('environment')} />
       )}
 
-      {section === '扫描与交付' && (selectedVersion ? (
-        <div inert={refreshing}>
-          <DeliveryList
-            key={versionId}
-            detail={detail}
-            version={selectedVersion}
-            busy={versionBusy}
-            refresh={() => load(true)}
-            onOpen={file => void openArtifact(file.kind, file.name)}
-            onDownload={file => void downloadArtifact(file.kind, file.name)}
-            onDelete={file => requestDeleteArtifact(file.kind, file)}
-            onUnlink={link => requestRemoveLink(link.id, link.patchFile, link.reportFile)}
-          />
+      {section === '版本列表' && (
+        <div className="space-y-3">
+          <ProductVersions {...versionManager} />
+          {selectedVersion && (
+            <>
+              <VersionWorkflow version={selectedVersion} busy={versionBusy} stageBusy={stageBusy}
+                onStageChange={stage => void handleStageChange(stage)} />
+              <div inert={refreshing}>
+                <DeliveryList
+                  key={versionId}
+                  detail={detail}
+                  version={selectedVersion}
+                  busy={versionBusy}
+                  refresh={() => load(true)}
+                  onOpen={file => void openArtifact(file.kind, file.name)}
+                  onDownload={file => void downloadArtifact(file.kind, file.name)}
+                  onDelete={file => requestDeleteArtifact(file.kind, file)}
+                  onUnlink={link => requestRemoveLink(link.id, link.patchFile, link.reportFile)}
+                />
+              </div>
+            </>
+          )}
         </div>
-      ) : (
-        <EmptyState title="请先新建版本" icon={<Tag className="size-6" />}
-          description="创建版本后，这里会显示 DSH 写入该版本工作区的报告和补丁。" />
-      ))}
+      )}
 
       {nativeChat ? (
         section === 'AI 协作' && !refreshing && (
@@ -621,8 +615,8 @@ function ReleaseDialog({
     <Dialog
       open={open}
       onClose={onClose}
-      title="发布项目"
-      description={`本次发布版本「${versionNumber}」。发布后项目状态更新为「补丁已发布」，流程阶段推进至「发布」。`}
+      title="发布版本"
+      description={`本次发布版本「${versionNumber}」。此版本的流程阶段将更新为「发布」，项目看板中的项目状态将更新为「补丁已发布」。`}
       footer={
         <>
           <Button variant="outline" size="sm" onClick={onClose} disabled={busy}>

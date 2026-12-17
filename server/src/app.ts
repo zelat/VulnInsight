@@ -875,6 +875,29 @@ export function createApp(options: AppOptions = {}): AppContext {
     });
   }
 
+  app.post('/api/user/projects/versions/stage', requireAuth, (req, res) => {
+    const body = req.body ?? {};
+    const user = (res.locals.auth as AuthInfo).user;
+    const project = store.findProjectByUser(String(body.projectId ?? ''), user.id);
+    if (!project) throw new WorkspaceError('项目不存在', 404);
+    if (typeof body.versionId !== 'string' || !body.versionId) throw new WorkspaceError('请指定项目版本');
+    const stage = typeof body.pipelineStage === 'string' ? normalizePipelineStage(body.pipelineStage) : null;
+    if (!stage) throw new WorkspaceError('无效的流程阶段');
+    const current = projectVersions(store, workspaceRoot, project).find(version => version.id === body.versionId);
+    if (!current) throw new WorkspaceError('该项目下不存在此版本', 404);
+    if (current.pipelineStage !== stage) {
+      const now = nowFn().toISOString();
+      store.transaction(() => {
+        store.setProductVersionStage(project.id, current.id, stage, now);
+        store.addVersion(project.id, user.id, {
+          action: 'stage', productVersionId: current.id, stage, status: project.status,
+          note: `流程阶段更新为「${PIPELINE_STAGE_LABELS[stage]}」`, createdAt: now,
+        });
+      });
+    }
+    res.json({ ok: true });
+  });
+
   // ---- scans & artifacts ----
 
   app.get('/api/user/projects/scans', requireAuth, (req, res) => {
@@ -1147,35 +1170,33 @@ export function createApp(options: AppOptions = {}): AppContext {
     }
     const now = nowFn();
     const nowIso = now.toISOString();
-    if (safePatch && safeReport) {
-      store.addPatchLink(project.id, safePatch, safeReport, nowIso, versionId);
-    }
-    const updated = store.updateProject(project.id, auth.user.id, {
-      status: 'patch_released',
-      lifecycleStatus: 'completed',
-      pipelineStage: 'release',
-      stageUpdatedAt: nowIso,
-      completedAt: project.completed_at || nowIso,
-    });
-    if (!updated) {
-      res.status(404).json({ error: '项目不存在' });
-      return;
-    }
     const note =
       typeof body.note === 'string' && body.note.trim()
         ? body.note.trim().slice(0, 500)
         : safePatch
           ? `发布项目并关联补丁 ${safePatch}`
           : '发布项目（补丁已发布）';
-    const version = store.addVersion(project.id, auth.user.id, {
-      action: 'release',
-      productVersionId: versionId,
-      stage: 'release',
-      status: 'patch_released',
-      note,
-      createdAt: nowIso,
+    const result = store.transaction(() => {
+      if (safePatch && safeReport) {
+        store.addPatchLink(project.id, safePatch, safeReport, nowIso, versionId);
+      }
+      store.setProductVersionStage(project.id, versionId, 'release', nowIso);
+      // Preserve the project-level completion used by the dashboard and older API clients.
+      const updated = store.updateProject(project.id, auth.user.id, {
+        status: 'patch_released',
+        lifecycleStatus: 'completed',
+        pipelineStage: 'release',
+        stageUpdatedAt: nowIso,
+        completedAt: project.completed_at || nowIso,
+      });
+      if (!updated) throw new WorkspaceError('项目不存在', 404);
+      const version = store.addVersion(project.id, auth.user.id, {
+        action: 'release', productVersionId: versionId, stage: 'release', status: 'patch_released',
+        note, createdAt: nowIso,
+      });
+      return { project: ownerProjectDto(updated, toUtcDate(now)), version };
     });
-    res.json({ project: ownerProjectDto(updated, toUtcDate(now)), version });
+    res.json(result);
   });
 
   // ---- versions & sessions ----

@@ -6,6 +6,7 @@ import type {
   DashboardSnapshot,
   OwnerProjectDto,
   PatchLinkDto,
+  PipelineStage,
   ProjectDetailDto,
   ProductVersionDto,
   ProjectDto,
@@ -209,6 +210,13 @@ export async function saveProductVersion(projectId: string, number: string, desc
 export async function deleteProductVersion(projectId: string, versionId: string) {
   await request('/api/user/projects/versions/delete', {
     method: 'POST', body: JSON.stringify({ projectId, versionId }),
+  });
+}
+
+export async function updateProductVersionStage(projectId: string, versionId: string, pipelineStage: PipelineStage) {
+  await request('/api/user/projects/versions/stage', {
+    method: 'POST',
+    body: JSON.stringify({ projectId, versionId, pipelineStage }),
   });
 }
 

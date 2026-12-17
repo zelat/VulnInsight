@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Store } from './db.js';
+import { normalizePipelineStage } from './types.js';
 import type { ProductVersionDto, ProjectRow } from './types.js';
 import { ensureProjectWorkspace, listArtifacts, WorkspaceError } from './workspace.js';
 
@@ -11,8 +12,12 @@ export function projectVersions(store: Store, root: string, project: ProjectRow)
   if (!files.reports.length && !files.patches.length) return versions;
   let number = '历史未标记';
   for (let n = 2; versions.some(v => v.number === number); n++) number = `历史未标记-${n}`;
-  const legacy = { id: project.id, projectId: project.id, number, description: '原项目工作区中的未标记文件',
-    createdAt: project.created_at, updatedAt: project.updated_at };
+  const legacy: ProductVersionDto = {
+    id: project.id, projectId: project.id, number, description: '原项目工作区中的未标记文件',
+    createdAt: project.created_at, updatedAt: project.updated_at,
+    pipelineStage: versions.length ? 'vuln_scan' : normalizePipelineStage(project.pipeline_stage) ?? 'vuln_scan',
+    stageUpdatedAt: versions.length ? project.created_at : project.stage_updated_at || project.updated_at,
+  };
   store.transaction(() => store.saveProductVersion(legacy));
   return store.listProductVersions(project.id);
 }
@@ -56,8 +61,9 @@ export function writeProductVersion(
   if (versions.some(v => v.id !== current?.id && v.number.toLowerCase() === number.toLowerCase())) {
     throw new WorkspaceError('项目中已存在该版本号', 409);
   }
-  const version = { id: current?.id ?? randomUUID(), projectId: project.id, number, description,
-    createdAt: current?.createdAt ?? now, updatedAt: now };
+  const version: ProductVersionDto = { id: current?.id ?? randomUUID(), projectId: project.id, number, description,
+    createdAt: current?.createdAt ?? now, updatedAt: now,
+    pipelineStage: current?.pipelineStage ?? 'vuln_scan', stageUpdatedAt: current?.stageUpdatedAt ?? now };
   if (!current) ensureProjectWorkspace(root, project.id, version.id);
   store.transaction(() => store.saveProductVersion(version));
   return { version };

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createApp, type AppContext } from '../src/app.js';
+import { Store } from '../src/db.js';
 import { createWorkbenchContext } from '../src/project-context.js';
 
 const FIXED_NOW = new Date('2026-12-15T08:00:00.000Z');
@@ -510,6 +511,15 @@ test('product versions isolate same-name documents, history, and links', async t
   };
   const a = await make('v1.0');
   const b = await make('v2.0');
+  const changeStage = { projectId, versionId: a, pipelineStage: 'patch_dev' };
+  assert.equal((await post('versions/stage', { ...changeStage, versionId: undefined })).status, 400);
+  assert.equal((await post('versions/stage', { ...changeStage, pipelineStage: 'unknown' })).status, 400);
+  assert.equal((await post('versions/stage', { ...changeStage, projectId: await create() })).status, 404);
+  assert.equal((await post('versions/stage', changeStage)).status, 200);
+  const stages = async () => (await getDetail()).productVersions
+    .map(({ id, pipelineStage }: { id: string; pipelineStage: string }) => [id, pipelineStage]);
+  assert.deepEqual(await stages(), [[b, 'vuln_scan'], [a, 'patch_dev']]);
+  assert.equal((await getDetail()).versions[0].productVersionId, a);
   const dir = join(harness.ctx.workspaceRoot, projectId, 'versions', a);
   writeFileSync(join(dir, 'reports', 'notes.md'), 'document ' + a);
   writeFileSync(join(dir, 'patches', 'delivery.txt'), 'delivery');
@@ -562,4 +572,41 @@ test('product versions isolate same-name documents, history, and links', async t
   assert.equal((await post('release', { ...link, versionId: a })).status, 400);
   assert.equal((await post('release', { ...link, versionId: b })).status, 200);
   assert.equal((await getDetail()).versions[0].productVersionId, b);
+  assert.deepEqual(await stages(), [[b, 'release'], [a, 'patch_dev']]);
+});
+
+test('version stage migration preserves attributed releases and runs only once', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vulnsight-stage-'));
+  const dbPath = join(dir, 'portal.sqlite');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const original = createApp({ dbPath, seed: true, workspaceRoot: dir });
+  const at = FIXED_NOW.toISOString();
+  const { db } = original.store;
+  const project = db.prepare('SELECT id, user_id FROM portal_projects WHERE version <> ? LIMIT 1')
+    .get('') as { id: string; user_id: number };
+  original.store.saveProductVersion({
+    id: 'next', projectId: project.id, number: 'next', description: '', createdAt: at, updatedAt: at,
+    pipelineStage: 'vuln_scan', stageUpdatedAt: at,
+  });
+  original.store.addVersion(project.id, project.user_id, {
+    productVersionId: project.id, action: 'release', stage: 'release', status: 'patch_released', createdAt: at,
+  });
+  original.store.updateProject(project.id, project.user_id, { pipelineStage: 'release', stageUpdatedAt: at });
+  db.exec('ALTER TABLE product_versions DROP COLUMN pipeline_stage; ALTER TABLE product_versions DROP COLUMN stage_updated_at');
+  await original.close();
+
+  const migrated = new Store(dbPath);
+  const stages = (store: Store) => store.listProductVersions(project.id).map(v => v.pipelineStage);
+  try {
+    assert.deepEqual(stages(migrated), ['vuln_scan', 'release']);
+    migrated.setProductVersionStage(project.id, 'next', 'patch_dev', at);
+  } finally {
+    migrated.close();
+  }
+  const reopened = new Store(dbPath);
+  try {
+    assert.deepEqual(stages(reopened), ['patch_dev', 'release']);
+  } finally {
+    reopened.close();
+  }
 });

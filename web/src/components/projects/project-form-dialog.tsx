@@ -6,15 +6,10 @@ import {
   updateProject,
   type ProjectWritePayload,
 } from '../../lib/api';
-import {
-  LIFECYCLE_OPTIONS,
-  PIPELINE_STAGES,
-  PROJECT_STATUS_OPTIONS,
-} from '../../lib/projects';
 import type { OwnerProjectDto } from '../../lib/types';
 import { Button } from '../ui/button';
 import { Dialog } from '../ui/dialog';
-import { Input, Select, Textarea } from '../ui/input';
+import { Input, Textarea } from '../ui/input';
 
 interface ProjectFormDialogProps {
   open: boolean;
@@ -28,13 +23,11 @@ interface ProjectFormDialogProps {
 interface FormState {
   name: string;
   product: string;
-  status: string;
-  lifecycleStatus: string;
+
   team: string;
   owner: string;
   planDueAt: string;
   pendingTasks: string;
-  pipelineStage: string;
   description: string;
   blockerReason: string;
   envName: string;
@@ -47,13 +40,11 @@ interface FormState {
 const EMPTY_FORM: FormState = {
   name: '',
   product: '',
-  status: 'in_progress',
-  lifecycleStatus: 'in_progress',
+
   team: '',
   owner: '',
   planDueAt: '',
   pendingTasks: '0',
-  pipelineStage: 'vuln_scan',
   description: '',
   blockerReason: '',
   envName: '',
@@ -67,13 +58,11 @@ function formFromProject(project: OwnerProjectDto): FormState {
   return {
     name: project.name,
     product: project.product,
-    status: project.status,
-    lifecycleStatus: project.lifecycleStatus,
+
     team: project.team,
     owner: project.owner,
     planDueAt: project.planDueAt,
     pendingTasks: String(project.pendingTasks ?? 0),
-    pipelineStage: project.pipelineStage,
     description: project.description,
     blockerReason: project.blockerReason,
     envName: project.testEnv.name,
@@ -124,13 +113,11 @@ export function ProjectFormDialog({
     const payload: ProjectWritePayload = {
       name,
       product: form.product.trim(),
-      status: form.status,
-      lifecycleStatus: form.lifecycleStatus,
+
       team: form.team.trim(),
       owner: form.owner.trim(),
       planDueAt: form.planDueAt.trim(),
       ...(isEdit ? { pendingTasks: Math.round(pending) } : {}),
-      pipelineStage: form.pipelineStage,
       description: form.description.trim(),
       blockerReason: form.blockerReason.trim(),
       envName: form.envName.trim(),
@@ -162,7 +149,7 @@ export function ProjectFormDialog({
       title={isEdit ? '编辑项目' : '新建项目'}
       description={
         isEdit
-          ? '更新项目基础信息、流程阶段与测试环境配置。'
+          ? '更新项目基础信息与测试环境配置。'
           : '项目创建后，请在项目详情中新建版本，按版本管理记录和交付产物。'
       }
       footer={
@@ -237,39 +224,6 @@ export function ProjectFormDialog({
                 />
               </Field>
             )}
-            <Field label="项目状态">
-              <Select value={form.status} onChange={(event) => update('status', event.target.value)}>
-                {PROJECT_STATUS_OPTIONS.map((item) => (
-                  <option key={item.value} value={item.value}>
-                    {item.label}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="生命周期状态">
-              <Select
-                value={form.lifecycleStatus}
-                onChange={(event) => update('lifecycleStatus', event.target.value)}
-              >
-                {LIFECYCLE_OPTIONS.map((item) => (
-                  <option key={item.value} value={item.value}>
-                    {item.label}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="流程阶段" className="sm:col-span-2">
-              <Select
-                value={form.pipelineStage}
-                onChange={(event) => update('pipelineStage', event.target.value)}
-              >
-                {PIPELINE_STAGES.map((stage) => (
-                  <option key={stage.value} value={stage.value}>
-                    {stage.label} · {stage.description}
-                  </option>
-                ))}
-              </Select>
-            </Field>
             <Field label="项目说明" className="sm:col-span-2">
               <Textarea
                 rows={2}
