@@ -77,6 +77,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
   const [stageBusy, setStageBusy] = useState<PipelineStage | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [preview, setPreview] = useState<{ name: string; html: string } | null>(null);
   const [releaseOpen, setReleaseOpen] = useState(false);
   const [releaseBusy, setReleaseBusy] = useState(false);
   useEffect(() => {
@@ -93,6 +94,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
         if (requestId.current !== request) return;
         if (selectedId.current !== data.selectedVersionId) {
           setReleaseOpen(false);
+          setPreview(null);
         }
         selectedId.current = data.selectedVersionId;
         setDetail(data);
@@ -173,6 +175,11 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
     setNotice(null);
     try {
       const { blob, contentType } = await fetchArtifactBlob(projectId, versionId, kind, name, true);
+      if (kind === 'report' && /\.html?$/i.test(name)) {
+        const html = await blob.text();
+        if (selectedId.current === versionId) setPreview({ name, html });
+        return;
+      }
       const typed = new Blob([blob], { type: contentType || blob.type });
       const url = URL.createObjectURL(typed);
       window.open(url, '_blank', 'noopener,noreferrer');
@@ -297,6 +304,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
     onEdit: setVersionDialog,
     onDelete: requestDeleteVersion,
   };
+  const flow = detail.patchWorkflow;
   const reports = detail.artifacts.reports;
   const patches = detail.artifacts.patches;
 
@@ -324,7 +332,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
             <Pencil className="size-3.5" />
             编辑项目
           </Button>
-          <Button size="sm" disabled={!versionId || versionBusy} title={!versionId ? '请先新建版本' : undefined} onClick={() => setReleaseOpen(true)}>
+          <Button size="sm" disabled={!versionId || versionBusy || flow?.ready === false} title={flow?.message ?? (!versionId ? '请先新建版本' : undefined)} onClick={() => setReleaseOpen(true)}>
             <Rocket className="size-3.5" />
             发布版本
           </Button>
@@ -405,8 +413,11 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
           <ProductVersions {...versionManager} />
           {selectedVersion && (
             <>
-              <VersionWorkflow version={selectedVersion} busy={versionBusy} stageBusy={stageBusy}
+              <VersionWorkflow version={selectedVersion} busy={versionBusy || Boolean(flow)} stageBusy={stageBusy}
                 onStageChange={stage => void handleStageChange(stage)} />
+              {flow && selectedVersion.pipelineStage !== 'release' && (
+                <p className="text-sm text-muted-foreground" role="status">{flow.message}</p>
+              )}
               <div inert={refreshing}>
                 <DeliveryList
                   key={versionId}
@@ -465,12 +476,20 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
         }}
       />
 
+      {preview && (
+        <Dialog open title={preview.name} onClose={() => setPreview(null)} className="max-w-[1400px] max-h-[95vh]">
+          <iframe className="h-[78vh] w-full border-0" sandbox="allow-scripts" referrerPolicy="no-referrer"
+            title="漏洞分析报告预览" srcDoc={preview.html} />
+        </Dialog>
+      )}
+
       <ReleaseDialog
         open={releaseOpen}
         versionNumber={selectedVersion?.number ?? ''}
         busy={releaseBusy}
-        patches={patches}
-        reports={reports}
+        managed={Boolean(flow)}
+        patches={flow ? patches.filter(file => file.name === flow.patch?.name) : patches}
+        reports={flow ? reports.filter(file => file.name === flow.report) : reports}
         onClose={() => {
           if (!releaseBusy) setReleaseOpen(false);
         }}
@@ -586,6 +605,7 @@ function ReleaseDialog({
   busy,
   patches,
   reports,
+  managed,
   onClose,
   onSubmit,
 }: {
@@ -594,6 +614,7 @@ function ReleaseDialog({
   busy: boolean;
   patches: ArtifactFileDto[];
   reports: ArtifactFileDto[];
+  managed: boolean;
   onClose: () => void;
   onSubmit: (payload: { patchFile?: string; reportFile?: string; note?: string }) => void;
 }) {
@@ -641,9 +662,9 @@ function ReleaseDialog({
     >
       <div className="space-y-4">
         <label className="block">
-          <span className="mb-1 block text-xs font-medium text-muted-foreground">关联补丁产物（可选）</span>
+          <span className="mb-1 block text-xs font-medium text-muted-foreground">{managed ? '已验证的补丁' : '关联补丁产物（可选）'}</span>
           <Select value={patchFile} onChange={(event) => setPatchFile(event.target.value)}>
-            <option value="">不关联补丁</option>
+            {!managed && <option value="">不关联补丁</option>}
             {patches.map((file) => (
               <option key={file.name} value={file.name}>
                 {file.name}
@@ -652,9 +673,9 @@ function ReleaseDialog({
           </Select>
         </label>
         <label className="block">
-          <span className="mb-1 block text-xs font-medium text-muted-foreground">关联报告产物（可选）</span>
+          <span className="mb-1 block text-xs font-medium text-muted-foreground">{managed ? '第二次复扫报告' : '关联报告产物（可选）'}</span>
           <Select value={reportFile} onChange={(event) => setReportFile(event.target.value)}>
-            <option value="">不关联报告</option>
+            {!managed && <option value="">不关联报告</option>}
             {reports.map((file) => (
               <option key={file.name} value={file.name}>
                 {file.name}

@@ -1,3 +1,4 @@
+import { updateToday } from './policy-cutoffs.js';
 /**
  * Nessus API client
  *
@@ -364,6 +365,14 @@ export interface StartScanPolicy {
   name?: string;
 }
 
+export async function refreshPatchPolicy() {
+  if (config.useMock) throw new Error('当前为模拟模式，无法更新真实策略');
+  return updateToday(
+    () => nessusRequest('/policies/4'),
+    body => nessusRequest('/policies/4', { method: 'PUT', body }),
+  );
+}
+
 /**
  * List user-defined scan policies from the Nessus instance.
  */
@@ -508,9 +517,9 @@ export const getScanStatus = async (scanId: string) => {
  * Get scan results
  * @param scanId ID of the scan
  */
-export const getScanResults = async (scanId: string) => {
+export const getScanResults = async (scanId: string, includeEvidence = false) => {
   if (config.useMock) {
-    return getMockScanResults(scanId);
+    return { ...getMockScanResults(scanId), simulated: true };
   }
 
   const data = await nessusRequest<any>(`/scans/${encodeURIComponent(scanId)}`);
@@ -543,10 +552,35 @@ export const getScanResults = async (scanId: string) => {
     count: v.count,
     plugin_family: v.plugin_family,
     description: '',
+    plugin_output: undefined as string | undefined,
     affected_systems: [] as string[],
     remediation: '',
     references: [] as string[]
   }));
+
+  // Collect only report fields, never forward full plugin output or credential material.
+  let credentialed: boolean | undefined;
+  const evidenceMissing: number[] = [];
+  if (includeEvidence && hosts.length === 1 && /^\d+$/.test(String(hosts[0].host_id))) {
+    for (const item of vulnerabilities) {
+      const id = Number(item.plugin_id);
+      if (!Number.isSafeInteger(id) || (id !== 19506 && ['low', 'info'].includes(item.severity))) continue;
+      const path = `/scans/${encodeURIComponent(scanId)}/hosts/${hosts[0].host_id}/plugins/${id}`;
+      try {
+        const detail = await nessusRequest<{ outputs?: { plugin_output?: string }[]; info?: { plugindescription?: { pluginattributes?: { solution?: string } } } }>(path);
+        const output = detail.outputs?.map(entry => entry.plugin_output ?? '').join('\n') ?? '';
+        if (id === 19506) {
+          credentialed = /Credentialed checks\s*:\s*yes\b/i.test(output);
+        } else {
+          item.plugin_output = output.split(/\r?\n/).filter(line =>
+            /^\s*(Path|WAR file path|Installed version|Fixed version)\s*:/i.test(line)).join('\n');
+          item.remediation = detail.info?.plugindescription?.pluginattributes?.solution ?? '';
+        }
+      } catch {
+        evidenceMissing.push(id);
+      }
+    }
+  }
 
   const summary = {
     total_hosts: hosts.length,
@@ -560,6 +594,15 @@ export const getScanResults = async (scanId: string) => {
 
   return {
     scan_id: scanId,
+    simulated: false,
+    policy_id: info.policy_id ?? data.settings?.policy_id,
+    evidence_missing: evidenceMissing,
+    complete: Array.isArray(data.vulnerabilities) && pluginSummaries.every(v =>
+      /^[0-4]$/.test(String(v.severity)) && Number.isSafeInteger(v.count) && v.count > 0),
+    hosts: hosts.map((host: any) => ({
+      host: host.host_ip ?? host.hostname,
+      credentialed: credentialed ?? host.credentialed_scan ?? host.credentialed_checks ?? null,
+    })),
     scan_type: info.policy ?? info.name,
     target: info.targets,
     start_time: typeof info.scan_start === 'number' ? new Date(info.scan_start * 1000).toISOString() : undefined,

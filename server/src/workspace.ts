@@ -36,7 +36,7 @@ export function projectWorkspaceDir(root: string, projectId: string): string {
   return join(resolve(root), sanitizeFileName(projectId));
 }
 
-function versionDir(root: string, projectId: string, versionId: string): string {
+export function versionDir(root: string, projectId: string, versionId: string): string {
   const projectDir = projectWorkspaceDir(root, projectId);
   // Existing files keep their original paths. New directories use immutable IDs, never version numbers.
   return versionId === projectId ? projectDir : join(projectDir, 'versions', sanitizeFileName(versionId));
@@ -435,6 +435,11 @@ function parseTextReport(text: string, fileName: string, format: string): Parsed
 
 function parseHtmlReport(text: string, fileName: string): ParsedScanReport {
   const format = 'html';
+  const metadata = /<script type="application\/json" id="vuln-patch-mg">([^<]+)<\/script>/.exec(text);
+  if (metadata) {
+    const parsed = parseJsonReport(metadata[1], fileName);
+    return { ...parsed, format, scanPolicy: 'Nessus · policy_id=4' };
+  }
   // Table rows are the most reliable source for severity distribution.
   const rows = text.match(/<tr[\s\S]*?<\/tr>/gi) ?? [];
   let severity: SeverityCounts | null = null;
@@ -496,8 +501,9 @@ export function scanRowToDto(row: ScanRecordRow): ScanRecordDto {
     projectId: row.project_id,
     fileName: row.file_name,
     versionId: row.version_id,
-    scanDate: row.scan_date || undefined,
-    scanTool: row.scan_tool || undefined,
+    scanDate: row.scan_date || (row.scan_policy === 'Nessus · policy_id=4'
+      ? row.file_name.match(/-(\d{4}-\d{2}-\d{2})-\d+\.html$/)?.[1] : undefined),
+    scanTool: row.scan_tool || (row.scan_policy === 'Nessus · policy_id=4' ? 'Nessus' : undefined),
     format: row.format,
     fileSize: Number(row.file_size) || 0,
     severity,

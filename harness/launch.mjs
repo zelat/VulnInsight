@@ -33,6 +33,12 @@ if (!existsSync(manifest)) {
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
   }, null, 2) + '\n');
 }
+const skills = resolve(home, 'skills');
+mkdirSync(skills, { recursive: true });
+const patchSkill = resolve(skills, 'vuln-patch-mg.md');
+if (!existsSync(patchSkill)) {
+  symlinkSync(resolve(root, 'skills/vuln-patch-mg/SKILL.md'), patchSkill, 'file');
+}
 const userPatch = resolve(overlay, 'cordis.patch.yml');
 if (!existsSync(userPatch)) writeFileSync(userPatch, '[]\n');
 const plugin = resolve(overlay, 'projects');
@@ -59,7 +65,8 @@ while (true) {
   await delay(250);
 }
 const childEnv = {
-  ...process.env, DSH_HOME: home, VI_PORTAL_DB: database,
+  ...process.env, DSH_HOME: home,
+  NESSUS_MCP_URL: setting('NESSUS_MCP_URL') || 'http://127.0.0.1:' + (setting('NESSUS_MCP_PORT') || '8791') + '/mcp', VI_PORTAL_DB: database,
   VI_CONTEXT_MODULE: pathToFileURL(resolve(root, dev ? 'server/src/project-context.ts' : 'server/dist/project-context.js')).href,
   VI_CONTEXT_LOADER: dev ? import.meta.resolve('tsx/esm/api') : '',
   VI_WORKSPACE_ROOT: resolve(root, 'server', setting('WORKSPACE_ROOT')?.trim() || 'data/workspaces'),

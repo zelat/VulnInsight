@@ -317,6 +317,9 @@ function installFetch(options: { me?: typeof ADMIN | typeof NORMAL } = {}) {
     }
     if (url === '/api/user/projects/versions/stage' && method === 'POST') return json({ ok: true });
     if (url === '/api/user/projects/ai-version' && method === 'POST') return json({ ok: true });
+    if (url.startsWith('/api/user/projects/artifacts/download?')) {
+      return new Response('<h1>报告内容</h1>', { headers: { 'Content-Type': 'text/html' } });
+    }
     if (url.startsWith('/api/user/projects/detail')) {
       const query = new URL(`http://localhost${url}`).searchParams;
       const id = query.get('id') ?? '';
@@ -634,7 +637,11 @@ describe('VulnSight app', () => {
     ]);
     expect(table.getAllByRole('row')).toHaveLength(2);
     expect(table.getByText('2026-12-15')).toBeTruthy();
-    expect(table.getByText('scan-report.html')).toBeTruthy();
+    fireEvent.click(table.getByText('scan-report.html'));
+    const preview = await screen.findByTitle('漏洞分析报告预览');
+    expect(preview.getAttribute('srcdoc')).toContain('报告内容');
+    expect(preview.getAttribute('sandbox')).toBe('allow-scripts');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }));
     expect(table.getByText('fix-demo.patch')).toBeTruthy();
     expect(screen.queryByText('连接器扫描')).toBeNull();
     expect(screen.queryByRole('button', { name: /上传报告|上传补丁/ })).toBeNull();

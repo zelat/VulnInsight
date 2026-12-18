@@ -30,6 +30,7 @@ services:
       DSH_PROFILE: "${DSH_PROFILE:-sdk}"
       DSH_PROVIDER: "${DSH_PROVIDER:-deepseek-official}"
       DSH_MODEL: "${DSH_MODEL:-deepseek-v4-flash}"
+      NESSUS_MCP_URL: http://nessus-mcp:8791/mcp
       DSH_HOME: /app/server/data/dsh-sdk
       TZ: "${TZ:-Asia/Shanghai}"
     ports:

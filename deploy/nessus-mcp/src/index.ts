@@ -8,7 +8,7 @@
 
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { Server } from "@modelcontextprotocol/server";
-import { initializeNessusApi } from './nessus-api.js';
+import { initializeNessusApi, refreshPatchPolicy } from './nessus-api.js';
 import { handleNessusApiError } from './utils/error-handling.js';
 
 // Import tool schemas and handlers
@@ -86,6 +86,12 @@ const createServer = () => {
         tools: [
           listScanTemplatesToolSchema,
           listPoliciesToolSchema,
+          {
+            name: 'refresh_patch_policy_dates',
+            description: 'Update existing publication and modification cutoffs of policy 4 through today in Shanghai and verify both by reading the policy back.',
+            inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+            annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+          },
           startScanToolSchema,
           getScanStatusToolSchema,
           getScanResultsToolSchema,
@@ -113,6 +119,10 @@ const createServer = () => {
             return await listScanTemplatesToolHandler();
           case 'list_policies':
             return await listPoliciesToolHandler();
+          case 'refresh_patch_policy_dates': {
+            const result = await refreshPatchPolicy();
+            return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+          }
           case 'start_scan':
             return await startScanToolHandler(args);
           case 'get_scan_status':

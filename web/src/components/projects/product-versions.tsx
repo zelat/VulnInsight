@@ -110,7 +110,7 @@ export function VersionWorkflow({ version, busy, stageBusy, onStageChange }: {
           <span className="hidden @md:inline">阶段更新于 </span>{formatDateTime(version.stageUpdatedAt)}
         </span>
       </div>
-      <ol className="mt-4 -mx-2 grid grid-cols-5 @sm:mx-0" aria-label="版本阶段">
+      <ol className="mt-4 -mx-2 grid grid-cols-3 gap-y-3 @sm:mx-0 @lg:grid-cols-6" aria-label="版本阶段">
         {PIPELINE_STAGES.map((stage, index) => {
           const done = index < current;
           const active = index === current;
@@ -119,6 +119,7 @@ export function VersionWorkflow({ version, busy, stageBusy, onStageChange }: {
               {index > 0 && (
                 <span aria-hidden className={cn(
                   'pointer-events-none absolute top-[15px] right-[calc(50%+22px)] h-0.5 w-[calc(100%-44px)]',
+                  index === 3 && 'hidden @lg:block',
                   index <= current ? 'bg-primary/65' : 'bg-border',
                 )} />
               )}

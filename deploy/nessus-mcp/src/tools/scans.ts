@@ -322,6 +322,7 @@ export const getScanResultsToolSchema = {
   inputSchema: {
     type: 'object',
     properties: {
+      include_evidence: { type: 'boolean', description: 'Include credential check, paths and fix data for a single host.' },
       scan_id: {
         type: 'string',
         description: 'ID of the scan to get results for'
@@ -332,6 +333,11 @@ export const getScanResultsToolSchema = {
   outputSchema: {
     type: 'object',
     properties: {
+      simulated: { type: 'boolean' },
+      complete: { type: 'boolean' },
+      hosts: { type: 'array', items: { type: 'object' } },
+      evidence_missing: { type: 'array', items: { type: 'integer' } },
+      policy_id: {},
       error: { type: 'string' },
       scan_id: { type: 'string' },
       scan_type: { type: 'string' },
@@ -362,6 +368,7 @@ export const getScanResultsToolSchema = {
             severity: { type: 'string' },
             cvss_score: {},
             count: {},
+            plugin_output: { type: 'string' },
             plugin_family: { type: 'string' },
             description: { type: 'string' },
             affected_systems: { type: 'array', items: { type: 'string' } },
@@ -387,7 +394,7 @@ export const getScanResultsToolHandler = async (args: Record<string, unknown>) =
     const scanId = validateScanId(args.scan_id);
 
     // Get scan results
-    const results = await getScanResults(scanId);
+    const results = await getScanResults(scanId, args.include_evidence === true);
 
     // Check if there was an error
     if ('error' in results) {

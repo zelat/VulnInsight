@@ -6,22 +6,25 @@ export const PIPELINE_STAGES: Array<{
   description: string;
 }> = [
   { value: 'vuln_scan', label: '漏洞扫描', description: '识别目标资产与漏洞风险' },
+  { value: 'vuln_report', label: '漏洞分析报告', description: '分析受影响的组件和路径' },
   { value: 'patch_dev', label: '补丁制作', description: '针对漏洞制作修复补丁' },
-  { value: 'vuln_verify', label: '漏洞验证', description: '验证补丁修复效果' },
-  { value: 'verify_done', label: '验证完成', description: '确认风险已闭环' },
+  { value: 'patch_install', label: '修复漏洞', description: '安装离线补丁包' },
+  { value: 'vuln_verify', label: '漏洞复扫', description: '验证修复和恢复重装结果' },
   { value: 'release', label: '发布', description: '发布补丁与报告产物' },
 ];
 
 export const PIPELINE_STAGE_LABELS: Record<PipelineStage, string> = {
   vuln_scan: '漏洞扫描',
+  vuln_report: '漏洞分析报告',
   patch_dev: '补丁制作',
-  vuln_verify: '漏洞验证',
+  patch_install: '修复漏洞',
+  vuln_verify: '漏洞复扫',
   verify_done: '验证完成',
   release: '发布',
 };
 
 export function stageIndex(stage: PipelineStage): number {
-  const index = PIPELINE_STAGES.findIndex((item) => item.value === stage);
+  const index = PIPELINE_STAGES.findIndex((item) => item.value === (stage === 'verify_done' ? 'vuln_verify' : stage));
   return index === -1 ? 0 : index;
 }
 

@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{title}}</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.65 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+color:#1f2933;background:#f5f6f8}
+.wrap{max-width:1320px;margin:0 auto;padding:26px 20px 60px}
+h1{font-size:22px;margin:0 0 6px}
+h2{font-size:17px;margin:34px 0 10px;padding-left:10px;border-left:4px solid #2f6feb}
+h3{font-size:14px;margin:20px 0 8px;color:#3e4c59}
+.sub{color:#616e7c;font-size:13px}
+.meta{background:#fff;border:1px solid #e1e5ea;border-radius:8px;padding:12px 16px;
+margin:14px 0;font-size:13px;color:#3e4c59}
+.meta b{color:#1f2933}
+/* ---- 顶部等级计数（格式硬性要求） ---- */
+.sevblock{background:#fff;border:1px solid #e1e5ea;border-radius:10px;padding:16px;margin:16px 0 6px}
+.sevtitle{font-size:13px;font-weight:700;color:#1f2933;margin-bottom:10px;display:flex;
+align-items:center;gap:8px}
+.sevtitle span{font-weight:400;color:#616e7c}
+.sevgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:10px}
+.sevcard{border:1px solid #e1e5ea;border-radius:8px;padding:10px 12px;border-top-width:4px;
+border-top-style:solid;background:#fcfcfd}
+.sevcard .k{font-size:12px;color:#52606d}
+.sevcard .v{font-size:28px;font-weight:700;line-height:1.1;margin:2px 0}
+.sevcard .d{font-size:11px;color:#616e7c}
+.sevcard .d2{font-size:11px;color:#9aa5b1}
+.c4{border-top-color:#b4232c}.c4 .v{color:#b4232c}
+.c3{border-top-color:#d9700f}.c3 .v{color:#d9700f}
+.c2{border-top-color:#b58a00}.c2 .v{color:#b58a00}
+.c1{border-top-color:#4f6d8f}.c1 .v{color:#4f6d8f}
+.c0{border-top-color:#8a94a0}.c0 .v{color:#616e7c}
+.ctot{border-top-color:#2f6feb;background:#f5f9ff}.ctot .v{color:#2f6feb}
+.sumtbl{margin-top:14px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:18px 0}
+.card{background:#fff;border:1px solid #e1e5ea;border-radius:8px;padding:13px 15px}
+.card .v{font-size:23px;font-weight:700;line-height:1.2}
+.card .l{font-size:12px;color:#616e7c;margin-top:2px}
+table{width:100%;border-collapse:collapse;background:#fff;font-size:13px;
+border:1px solid #e1e5ea;border-radius:8px;overflow:hidden}
+th,td{padding:7px 10px;border-bottom:1px solid #eef1f4;text-align:left;vertical-align:top}
+thead th{background:#f0f3f7;font-weight:600;position:sticky;top:0;z-index:2;cursor:pointer;
+white-space:nowrap;user-select:none}
+tbody tr:hover{background:#f8fbff}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+.b{font-weight:700}
+.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;word-break:break-all}
+.small{font-size:12px;color:#52606d}
+.chip{display:inline-block;padding:0 6px;border-radius:10px;font-size:11px;margin-right:4px;
+color:#fff;white-space:nowrap}
+.chip.c4{background:#b4232c}.chip.c3{background:#d9700f}.chip.c2{background:#b58a00}
+.chip.c1{background:#4f6d8f}.chip.c0{background:#8a94a0}
+.bar{display:flex;height:8px;border-radius:4px;overflow:hidden;background:#eef1f4}
+.bar i{display:block;height:100%}
+.bar .b4{background:#b4232c}.bar .b3{background:#d9700f}.bar .b2{background:#d9b53c}
+.mx0{color:#c2c9d1;text-align:center}
+.mx2{background:#fdf6e3;text-align:center}
+.mx3{background:#fbe6d0;text-align:center;font-weight:600}
+.mx4{background:#f7d4d6;text-align:center;font-weight:700}
+.rowh{background:#f7f9fb;text-align:left;font-weight:500}
+.note{background:#fff;border-left:3px solid #2f6feb;padding:10px 14px;margin:12px 0;
+font-size:13px;color:#3e4c59}
+.warn{border-left-color:#d9700f;background:#fffaf3}
+.tools{display:flex;gap:9px;flex-wrap:wrap;align-items:center;margin:12px 0}
+input[type=search],select{padding:6px 9px;border:1px solid #cfd6dd;border-radius:6px;
+font-size:13px;background:#fff;color:#1f2933}
+input[type=search]{width:260px}
+.count{font-size:12px;color:#616e7c;margin-left:auto}
+.box{max-height:580px;overflow:auto;border-radius:8px;border:1px solid #e1e5ea}
+code{background:#eef1f4;padding:1px 4px;border-radius:4px;font-size:12px}
+/* ---- 修复建议 ---- */
+.advcell{min-width:320px;max-width:430px}
+details.adv{border:1px solid #e3e9f2;border-radius:6px;background:#fbfcfe;padding:6px 8px}
+details.adv[open]{background:#f6f9ff}
+details.adv summary{cursor:pointer;font-size:12px;color:#1f2933;line-height:1.4;outline:none}
+details.adv summary::marker{color:#2f6feb}
+.tag{display:inline-block;font-size:10px;font-weight:700;color:#fff;background:#2f6feb;
+border-radius:4px;padding:0 4px;margin-right:4px;vertical-align:1px}
+.tag.auto{background:#8a94a0}
+.advtarget{color:#3e4c59}
+.advbody{margin-top:8px;border-top:1px dashed #dde4ee;padding-top:6px;font-size:12px;color:#3e4c59}
+.advbody b{color:#1f2933;display:block;margin:6px 0 2px}
+.advbody ol,.advbody ul{margin:0;padding-left:18px}
+.advbody li{margin:1px 0}
+.tr-exp{cursor:pointer}
+.tr-exp:hover{background:#f5f9ff}
+tr.advrow td{background:#f8fbff;border-bottom:2px solid #dde4ee;padding:10px 14px}
+tr.advrow .advbody{font-size:12.5px}
+footer{margin-top:36px;font-size:12px;color:#7b8794}
+</style></head><body><div class="wrap">
+
+<h1>{{title}}</h1>
+<div class="sub">{{subtitle}}</div>
+<div class="meta">{{metadata}}</div>
+<div class="sevblock"><div class="sevtitle">漏洞等级分布</div>
+<div class="sevgrid">{{cards}}</div>{{summary}}</div>
+<h2>一、一级分类：按部署单元</h2>{{units}}
+<h2>二、二级分类：按组件类型</h2>{{types}}
+<h2>三、部署单元 × 组件类型</h2>{{matrix}}
+<h2>四、去重视角：组件族与修复建议</h2>{{components}}
+<h2>五、无路径记录</h2>
+<h3>系统软件包</h3>{{packages}}
+<h3>网络服务与其他未定位项</h3>{{other}}
+<h2>六、路径明细（{{count}} 条，可筛选/排序）</h2>
+<div class="tools">
+<input type="search" id="q" placeholder="搜索路径 / 组件 / 插件名…">
+<select id="fr"><option value="">全部部署单元</option></select>
+<select id="fk"><option value="">全部组件类型</option></select>
+<select id="fs"><option value="">全部严重度</option><option value="4">仅含严重</option>
+<option value="3">仅含高危</option><option value="2">仅含中危</option></select>
+<span class="count" id="cnt"></span>
+</div>
+<div class="box"><table id="tb"><thead><tr>
+<th data-k="p">路径</th><th data-k="r">部署单元</th><th data-k="k">类型</th>
+<th data-k="c" class="num">严重</th><th data-k="h" class="num">高危</th><th data-k="m" class="num">中危</th>
+<th data-k="t" class="num">合计</th><th>版本 / 修复版本</th><th>代表插件</th></tr></thead>
+<tbody></tbody></table></div>
+<div class="small" style="margin-top:6px">点击任意行展开该组件族的 修复建议。</div>
+
+<h2>附、按路径给出的处置顺序</h2>{{priority}}
+</div>
+<script>
+const DATA = {{data}};
+const ADV = {{advice}};
+const tb = document.querySelector('#tb tbody');
+const q = document.getElementById('q'), fr = document.getElementById('fr'),
+      fk = document.getElementById('fk'), fs = document.getElementById('fs'),
+      cnt = document.getElementById('cnt');
+const roots = [...new Set(DATA.map(d => d.r))].sort();
+const kinds = [...new Set(DATA.map(d => d.k))].sort();
+roots.forEach(r => fr.add(new Option(r, r)));
+kinds.forEach(k => fk.add(new Option(k, k)));
+let sortKey = 't', sortDir = -1;
+const esc = s => (s || '').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+function advBlock(key) {
+  const a = ADV[key];
+  if (!a) return '<div class="advbody"><b>修复建议</b>未生成（按组件类型通用处置）</div>';
+  const li = arr => (arr || []).map(x => '<li>' + esc(x) + '</li>').join('');
+  return '<div class="advbody">' +
+    (a.target ? '<div><b>目标</b>' + esc(a.target) + '</div>' : '') +
+    (a.steps && a.steps.length ? '<div><b>操作步骤</b><ol>' + li(a.steps) + '</ol></div>' : '') +
+    (a.verify && a.verify.length ? '<div><b>验证</b><ul>' + li(a.verify) + '</ul></div>' : '') +
+    (a.rollback ? '<div><b>回滚</b>' + esc(a.rollback) + '</div>' : '') +
+    (a.risk ? '<div><b>风险 / 注意</b>' + esc(a.risk) + '</div>' : '') +
+    (a.effort ? '<div><b>工作量</b>' + esc(a.effort) + '</div>' : '') + '</div>';
+}
+function render() {
+  const kw = q.value.trim().toLowerCase();
+  const sevOk = d => !fs.value ||
+      (fs.value === '4' ? d.c > 0 : fs.value === '3' ? d.h > 0 : d.m > 0);
+  let rows = DATA.filter(d =>
+      (!fr.value || d.r === fr.value) && (!fk.value || d.k === fk.value) && sevOk(d) &&
+      (!kw || (d.p + d.top + d.r + d.k).toLowerCase().includes(kw)));
+  rows.sort((a, b) => {
+    const x = a[sortKey], y = b[sortKey];
+    if (typeof x === 'number') return (x - y) * sortDir;
+    return String(x).localeCompare(String(y)) * sortDir;
+  });
+  tb.innerHTML = rows.map((d, i) => '<tr class="tr-exp" data-i="' + i + '">' +
+    '<td class="mono">' + esc(d.p) + '</td><td class="small">' + esc(d.r) + '</td>' +
+    '<td class="small">' + esc(d.k) + '</td>' +
+    '<td class="num">' + (d.c || '') + '</td><td class="num">' + (d.h || '') + '</td>' +
+    '<td class="num">' + (d.m || '') + '</td>' +
+    '<td class="num b">' + d.t + '</td>' +
+    '<td class="small">' + esc(d.ver) + (d.fix ? ' → ' + esc(d.fix) : '') + '</td>' +
+    '<td class="small">' + esc(d.top) + '<span class="small">（' + d.nplug + ' 项）</span></td></tr>' +
+    '<tr class="advrow" id="adv' + i + '" style="display:none"><td colspan="9">' +
+    '<b>' + esc(d.f.split('||')[1] || d.p) + '</b>' + advBlock(d.f) + '</td></tr>').join('');
+  [...tb.querySelectorAll('tr.tr-exp')].forEach(tr => tr.onclick = () => {
+    const r = document.getElementById('adv' + tr.dataset.i);
+    r.style.display = r.style.display === 'none' ? '' : 'none';
+  });
+  cnt.textContent = '显示 ' + rows.length + ' / ' + DATA.length + ' 条路径';
+}
+document.querySelectorAll('#tb thead th').forEach(th => th.onclick = () => {
+  const k = th.dataset.k;
+  if (!k) return;
+  sortDir = (sortKey === k) ? -sortDir : -1;
+  sortKey = k; render();
+});
+[q, fr, fk, fs].forEach(el => el.addEventListener('input', render));
+render();
+</script>
+</body></html>

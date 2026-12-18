@@ -13,6 +13,8 @@
 !web/tsconfig*.json
 !web/public/
 !web/src/
+!skills/
+!skills/vuln-patch-mg/
 !harness/
 !deploy/
 !deploy/app/

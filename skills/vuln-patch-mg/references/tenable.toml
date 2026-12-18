@@ -1,0 +1,8 @@
+[mcp_servers.tenable]
+command = "uv"
+args = ["run", "--no-project", "--python", ">=3.11", "--with", "git+https://github.com/tarhou/tenable-mcp-server@e24240f9cc124da61d6725dd9939633fb5aae9df", "python", "/home/ubuntu/.codex/skills/vuln-patch-mg/mcp/server.py"]
+env_vars = ["TENABLE_ACCESS_KEY", "TENABLE_SECRET_KEY"]
+startup_timeout_sec = 120
+
+[mcp_servers.tenable.env]
+TENABLE_MOCK = "false"

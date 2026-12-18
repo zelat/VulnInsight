@@ -608,3 +608,74 @@ test('version stage migration preserves attributed releases and runs only once',
     reopened.close();
   }
 });
+
+test('managed patch releases require two independent clean scans and the installed archive', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const { createHash } = await import('node:crypto');
+  const harness = await startHarness();
+  t.after(harness.close);
+  const token = await register(harness.baseUrl, 'patchtest', 'test-patch-12345');
+  const base = harness.baseUrl + '/api/user/projects/';
+  const post = (path: string, body: object) => fetch(base + path, authJson(token, body));
+  const target = '192.0.2.10';
+  const projectId = (await (await post('create', { name: '补丁验证', envUrl: target })).json()).project.id;
+  const versionId = (await (await post('versions/create', { projectId, number: 'v1' })).json()).version.id;
+  const ids = { projectId, versionId };
+  const headers = { Authorization: 'Bearer ' + token };
+  const detail = async () => (await fetch(base + 'detail?id=' + projectId + '&versionId=' + versionId, { headers })).json();
+  const folder = join(harness.ctx.workspaceRoot, projectId, 'versions', versionId);
+  const script = join(import.meta.dirname, '../../skills/vuln-patch-mg/scripts/workflow.mjs');
+  const run = (...args: string[]) => JSON.parse(execFileSync(process.execPath, [script, folder, ...args],
+    { encoding: 'utf8', stdio: 'pipe' }));
+  const scan = (phase: string, id: string, severity: string) => {
+    run('started', id);
+    const now = new Date();
+    const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now);
+    const path = join(folder, 'result.json');
+    writeFileSync(path, JSON.stringify({
+      policy: { verified: true, policy_id: 4, published_through: day, modified_through: day },
+      result: { target, scan_id: id, simulated: false, complete: true, status: 'completed',
+        start_time: now, end_time: now, hosts: [{ host: target, credentialed: true }],
+        summary: { total_hosts: 1, total_vulnerabilities: 1 },
+        vulnerabilities: [{ plugin_id: 10, name: '</script><img src=x>', count: 3, severity,
+          plugin_output: 'Path : /opt/demo.jar' }] },
+    }));
+    return run(phase, path);
+  };
+  run('begin', target);
+  assert.equal((await post('release', ids)).status, 409);
+  assert.equal((await post('versions/stage', { ...ids, pipelineStage: 'release' })).status, 409);
+  const baseline = scan('baseline', '10', 'high').reports.baseline.name;
+  const initial = await detail();
+  assert.equal(initial.scans[0].severity.high, 3);
+  assert.equal(initial.scans[0].scanTool, 'Nessus');
+  const html = await fetch(base + 'artifacts/download?id=' + projectId + '&versionId=' + versionId +
+    '&kind=report&inline=1&name=' + encodeURIComponent(baseline), { headers });
+  assert.equal(html.status, 200);
+  const text = await html.text();
+  assert.match(text, /demo.jar/);
+  assert.doesNotMatch(text, /<img src=x>|192\.168\.200\.102/);
+  const patchFile = 'fix.tar.gz';
+  const patch = join(folder, 'patches', patchFile);
+  writeFileSync(patch, 'fixture');
+  const hash = createHash('sha256').update('fixture').digest('hex');
+  run('package', patchFile, hash);
+  run('install', hash);
+  assert.equal(scan('first', '11', 'medium').next, 'package');
+  assert.equal((await post('release', ids)).status, 409);
+  run('package', patchFile, hash);
+  run('install', hash);
+  scan('first', '12', 'low');
+  assert.throws(() => run('reinstall', hash));
+  run('restore', 'ops-42');
+  assert.throws(() => run('reinstall', 'wrong'));
+  run('reinstall', hash);
+  assert.equal((await post('release', ids)).status, 409);
+  const reportFile = scan('second', '13', 'info').reports.second.name;
+  const payload = { ...ids, patchFile, reportFile };
+  assert.equal((await detail()).patchWorkflow.ready, true);
+  writeFileSync(patch, 'modified');
+  assert.equal((await post('release', payload)).status, 409);
+  writeFileSync(patch, 'fixture');
+  assert.equal((await post('release', payload)).status, 200);
+});

@@ -16,20 +16,23 @@ export const LIFECYCLE_LABELS: Record<LifecycleStatus, string> = {
   terminated: '已终止',
 };
 
-export type PipelineStage = 'vuln_scan' | 'patch_dev' | 'vuln_verify' | 'verify_done' | 'release';
+export type PipelineStage = 'vuln_scan' | 'vuln_report' | 'patch_dev' | 'patch_install' | 'vuln_verify' | 'verify_done' | 'release';
 
 export const PIPELINE_STAGES: PipelineStage[] = [
   'vuln_scan',
+  'vuln_report',
   'patch_dev',
+  'patch_install',
   'vuln_verify',
-  'verify_done',
   'release',
 ];
 
 export const PIPELINE_STAGE_LABELS: Record<PipelineStage, string> = {
   vuln_scan: '漏洞扫描',
+  vuln_report: '漏洞分析报告',
   patch_dev: '补丁制作',
-  vuln_verify: '漏洞验证',
+  patch_install: '修复漏洞',
+  vuln_verify: '漏洞复扫',
   verify_done: '验证完成',
   release: '发布',
 };
@@ -38,6 +41,8 @@ const LEGACY_STAGE_MAP: Record<string, PipelineStage> = {
   scan: 'vuln_scan',
   scanning: 'vuln_scan',
   vuln_scan: 'vuln_scan',
+  vuln_report: 'vuln_report',
+  patch_install: 'patch_install',
   patch: 'patch_dev',
   patching: 'patch_dev',
   patch_dev: 'patch_dev',
@@ -309,6 +314,7 @@ export interface SessionMessageDto {
 }
 
 export interface ProjectDetailDto {
+  patchWorkflow?: { ready: boolean; message: string; stage: PipelineStage; patch?: { name: string }; report?: string };
   productVersions: ProductVersionDto[];
   selectedVersionId: string | null;
   project: OwnerProjectDto;

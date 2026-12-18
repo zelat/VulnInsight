@@ -14,3 +14,10 @@
   disabled: true
 - id: ui-brand-official
   disabled: true
+
+- id: mcp-manager
+  config:
+    servers:
+      nessus-mcp:
+        transport: streamable-http
+        url: !!js process.env.NESSUS_MCP_URL

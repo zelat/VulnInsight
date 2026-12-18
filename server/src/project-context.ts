@@ -1,5 +1,6 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { isIP } from 'node:net';
+import { workspaceRoot } from './config.js';
 import { basename, join } from 'node:path';
 import { Store } from './db.js';
 import { toProjectRecord, toUtcDate } from './metrics.js';
@@ -15,7 +16,7 @@ function safeText(text: string, password: string) {
     .replace(/((?:password|passwd|token|secret|api[_-]?key|密码|密钥|令牌)["']?\s*[:=：]\s*)(?:"[^"]*"|'[^']*'|[^\s,;，；]+)/gi, '$1[已隐藏]');
 }
 
-function environmentAddress(input: string) {
+export function environmentAddress(input: string) {
   const url = input.trim().split(/[?#]/)[0].replace(/^((?:[a-z][\w+.-]*:)?\/\/)?[^/]*@/i, '$1');
   if (isIP(url)) return { url, host: url, ip: url };
   try {
@@ -69,7 +70,7 @@ export function buildProjectContext(
       },
     },
     currentVersion: current ? { ...current, stageName: PIPELINE_STAGE_LABELS[current.pipelineStage] } : null,
-    workspace: { root: '.', reportsDir: prefix + 'reports/', patchesDir: prefix + 'patches/' },
+    workspace: { root: '.', patchSkillDir: join(workspaceRoot, 'skills/vuln-patch-mg'), reportsDir: prefix + 'reports/', patchesDir: prefix + 'patches/' },
     productVersions: versions,
     artifacts: files,
     scans,

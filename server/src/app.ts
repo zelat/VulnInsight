@@ -34,6 +34,7 @@ import {
   toPublicProject,
   toUtcDate,
 } from './metrics.js';
+import { patchWorkflow, verifyRelease } from './patch-workflow.js';
 import { buildProjectContext } from './project-context.js';
 import { projectVersions, resolveVersion, writeProductVersion } from './product-versions.js';
 import { seedInitialAdmin } from './seed.js';
@@ -85,6 +86,7 @@ const PROJECT_STATUSES = new Set([
 
 const PROJECT_AI_SYSTEM_PROMPT = [
   '你是 VulnInsight 项目协作助手。请使用简体中文，根据本轮项目资料和当前项目工作区回答。',
+  '执行漏洞扫描和补丁管理时读取 workspace.patchSkillDir 下的 SKILL.md，按 vuln-patch-mg 执行。',
   '以 currentVersion 为当前版本，相关文件位置见 workspace。资料不足时明确说明，保护账号凭据。',
 ].join('\n');
 
@@ -512,6 +514,9 @@ export function createApp(options: AppOptions = {}): AppContext {
   const buildDetail = (row: ProjectRow, now: Date, requested: unknown): ProjectDetailDto => {
     const productVersions = projectVersions(store, workspaceRoot, row);
     const selectedVersionId = resolveVersion(productVersions, requested, false);
+    const flow = selectedVersionId ? patchWorkflow(workspaceRoot, row, selectedVersionId) : undefined;
+    const selected = productVersions.find(version => version.id === selectedVersionId);
+    if (flow && selected && selected.pipelineStage !== 'release') selected.pipelineStage = flow.stage;
     const scans = selectedVersionId ? syncScanRecords(store, workspaceRoot, row, now, selectedVersionId) : [];
     const artifacts = selectedVersionId
       ? listArtifacts(workspaceRoot, row.id, selectedVersionId) : { reports: [], patches: [] };
@@ -519,6 +524,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       project: ownerProjectDto(row, toUtcDate(now)),
       productVersions,
       selectedVersionId,
+      patchWorkflow: flow,
       scans,
       artifacts,
       patchLinks: selectedVersionId ? store.listPatchLinks(row.id, selectedVersionId) : [],
@@ -881,6 +887,9 @@ export function createApp(options: AppOptions = {}): AppContext {
     if (!stage) throw new WorkspaceError('无效的流程阶段');
     const current = projectVersions(store, workspaceRoot, project).find(version => version.id === body.versionId);
     if (!current) throw new WorkspaceError('该项目下不存在此版本', 404);
+    if (stage === 'release' && patchWorkflow(workspaceRoot, project, current.id)) {
+      throw new WorkspaceError('请通过发布版本操作校验复扫记录', 409);
+    }
     if (current.pipelineStage !== stage) {
       const now = nowFn().toISOString();
       store.transaction(() => {
@@ -1133,7 +1142,7 @@ export function createApp(options: AppOptions = {}): AppContext {
     res.json({ ok: true });
   });
 
-  app.post('/api/user/projects/release', requireAuth, (req, res) => {
+  app.post('/api/user/projects/release', requireAuth, async (req, res) => {
     const auth = res.locals.auth as AuthInfo;
     const body = (req.body ?? {}) as Record<string, unknown>;
     const projectId = typeof body.projectId === 'string' ? body.projectId : typeof body.id === 'string' ? body.id : '';
@@ -1164,6 +1173,7 @@ export function createApp(options: AppOptions = {}): AppContext {
         return;
       }
     }
+    await verifyRelease(workspaceRoot, project, versionId, safePatch, safeReport);
     const now = nowFn();
     const nowIso = now.toISOString();
     const note =

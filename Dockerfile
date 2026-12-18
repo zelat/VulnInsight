@@ -21,6 +21,7 @@ COPY --from=build /app/server/resources ./server/resources
 COPY --from=build /app/web/package.json ./web/
 COPY --from=build /app/web/dist ./web/dist
 COPY harness/ ./harness/
+COPY skills/vuln-patch-mg/ ./skills/vuln-patch-mg/
 COPY deploy/app/ ./deploy/app/
 RUN mkdir -p server/data && chown node:node server/data
 USER node

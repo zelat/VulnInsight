@@ -35,6 +35,7 @@ interface ProjectAiPanelProps {
 }
 
 const SUGGESTED_PROMPTS = [
+  '使用 vuln-patch-mg 管理当前版本的漏洞扫描、离线补丁和两次复扫',
   '分析最新扫描报告，按严重程度给出修复优先级',
   '为当前高危漏洞生成补丁制作方案，并说明补丁文件放置位置',
   '检查当前流程阶段，列出下一步验证与发布操作清单',

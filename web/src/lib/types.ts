@@ -1,6 +1,6 @@
 export type LifecycleStatus = 'not_started' | 'in_progress' | 'delayed' | 'completed' | 'terminated';
 
-export type PipelineStage = 'vuln_scan' | 'patch_dev' | 'vuln_verify' | 'verify_done' | 'release';
+export type PipelineStage = 'vuln_scan' | 'vuln_report' | 'patch_dev' | 'patch_install' | 'vuln_verify' | 'verify_done' | 'release';
 
 export interface ProjectDto {
   id: string;
@@ -172,6 +172,7 @@ export interface SessionMessageDto {
 }
 
 export interface ProjectDetailDto {
+  patchWorkflow?: { ready: boolean; message: string; stage: PipelineStage; patch?: { name: string }; report?: string };
   productVersions: ProductVersionDto[];
   selectedVersionId: string | null;
   project: OwnerProjectDto;

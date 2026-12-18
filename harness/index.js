@@ -26,7 +26,9 @@ export function apply(ctx) {
         const workspace = scope.workspaceRegistry.list().find(item => item.path === cwd);
         if (!workspace?.sessionIds.includes(session.id)) return '';
         try {
-          return projectContext(cwd);
+          const snapshot = projectContext(cwd);
+          if (!snapshot) return '';
+          return '执行漏洞扫描和补丁管理时，读取 workspace.patchSkillDir 下的 SKILL.md 并按 vuln-patch-mg 执行。\n' + snapshot;
         } catch {
           scope.logger.warn('Project context temporarily unavailable');
           return 'VulnInsight 当前项目资料暂时不可用，请勿沿用旧快照。';

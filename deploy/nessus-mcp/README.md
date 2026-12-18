@@ -6,6 +6,12 @@
 
 原版服务使用 stdio 传输，容器内通过 [supergateway](https://github.com/supercorp-ai/supergateway) 桥接为 Streamable HTTP（`/mcp`），并提供 `/health` 健康检查。未配置 Nessus 凭据时使用原版的模拟模式，三项凭据全部配置后连接真实 Nessus。
 
+## 版本补丁流程
+
+`vuln-patch-mg` 在每轮扫描前调用 `refresh_patch_policy_dates`，只修改实例中策略 4 的已有日期上限。该工具要求策略返回可编辑的动态过滤器及模板 UUID，并校验写入后的过滤器。按上海日期计算，严格小于使用次日。未识别的结构、重复或缺少上限、模拟模式和写入回读不一致都会中止流程。
+
+对单台设备使用 `get_scan_results` 的 `include_evidence=true` 可获取认证状态、路径和版本证据。工作台在启动时注册 nessus-mcp，使用 NESSUS_MCP_URL 或本机映射端口，Compose 采用内部服务地址。
+
 ## 配置真实 Nessus
 
 在仓库根目录的 `.env` 填写以下变量。Docker Compose 只将它们传给 `nessus-mcp` 服务。
