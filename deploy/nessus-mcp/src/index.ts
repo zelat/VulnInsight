@@ -15,6 +15,8 @@ import { handleNessusApiError } from './utils/error-handling.js';
 import {
   listScanTemplatesToolSchema,
   listScanTemplatesToolHandler,
+  listPoliciesToolSchema,
+  listPoliciesToolHandler,
   startScanToolSchema,
   startScanToolHandler,
   getScanStatusToolSchema,
@@ -83,6 +85,7 @@ const createServer = () => {
       return {
         tools: [
           listScanTemplatesToolSchema,
+          listPoliciesToolSchema,
           startScanToolSchema,
           getScanStatusToolSchema,
           getScanResultsToolSchema,
@@ -108,6 +111,8 @@ const createServer = () => {
         switch (name) {
           case 'list_scan_templates':
             return await listScanTemplatesToolHandler();
+          case 'list_policies':
+            return await listPoliciesToolHandler();
           case 'start_scan':
             return await startScanToolHandler(args);
           case 'get_scan_status':

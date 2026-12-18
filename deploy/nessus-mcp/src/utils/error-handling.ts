@@ -64,7 +64,7 @@ export const handleNessusApiError = (error: unknown): ProtocolError => {
 
   if (error instanceof Error) {
     // Check for specific error messages from the Nessus API
-    if (error.message.includes('not found')) {
+    if (error.message.includes('Requested Nessus resource not found')) {
       return createNessusError(
         NessusErrorType.SCAN_NOT_FOUND,
         'The requested scan was not found',

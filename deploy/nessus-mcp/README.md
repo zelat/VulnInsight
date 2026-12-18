@@ -1,6 +1,8 @@
 # Nessus MCP 服务
 
-镜像以 [Cyreslab-AI/nessus-mcp-server](https://github.com/Cyreslab-AI/nessus-mcp-server/tree/5b71a1cde23e4af88fd5d5465aa32b334be36f88) 原版源码为基础，保留全部原版工具：`list_scan_templates`、`start_scan`、`get_scan_status`、`get_scan_results`、`list_scans`、`get_vulnerability_details`、`search_vulnerabilities`，并新增用于修改本地 Nessus 策略文件（`.nessus`）的工具：`inspect_nessus_policy`、`modify_nessus_policy`、`validate_nessus_policy`。
+镜像以 [Cyreslab-AI/nessus-mcp-server](https://github.com/Cyreslab-AI/nessus-mcp-server/tree/5b71a1cde23e4af88fd5d5465aa32b334be36f88) 原版源码为基础，保留全部原版工具：`list_scan_templates`、`start_scan`、`get_scan_status`、`get_scan_results`、`list_scans`、`get_vulnerability_details`、`search_vulnerabilities`，并新增用于修改本地 Nessus 策略文件（`.nessus`）的工具：`inspect_nessus_policy`、`modify_nessus_policy`、`validate_nessus_policy`，以及列出自定义策略的 `list_policies`。
+
+`start_scan` 除内置 `scan_type`（`basic-network-scan`、`web-app-scan`、`compliance-scan`）外，还支持通过 `policy_id` 或 `policy_name` 直接使用 Nessus 实例中的用户自定义策略（如 `ISA62443VA_04`）：先用 `list_policies` 查询策略 ID/名称，再调用 `start_scan(target, policy_name=...)`。`compliance-scan` 的内置模板匹配候选已包含 `compliance`（对应 "Policy Compliance Auditing" 模板）。
 
 原版服务使用 stdio 传输，容器内通过 [supergateway](https://github.com/supercorp-ai/supergateway) 桥接为 Streamable HTTP（`/mcp`），并提供 `/health` 健康检查。未配置 Nessus 凭据时使用原版的模拟模式，三项凭据全部配置后连接真实 Nessus。
 
@@ -20,7 +22,7 @@ Nessus 使用自签名证书时，可设置 `NESSUS_ALLOW_SELF_SIGNED=true` 关�
 
 ## Nessus 策略修改工具
 
-将待修改的 `.nessus` 策略文件放到宿主机策略目录（默认 `./policies`，可用 `NESSUS_POLICY_HOST_DIR` 指定），Compose 会挂载到容器 `/app/policies` 并设置 `NESSUS_POLICY_DIR=/app/policies`。容器以 uid 1000（`node`）运行，且根文件系统只读，因此宿主机目录需要允许该用户读写，例如：
+将待修改的 `.nessus` 策略文件放到宿主机策略目录（默认 `./policies`，可用 `NESSUS_POLICY_HOST_DIR` 指定），Compose 会挂载到容器 `/app/policies` 并设置 `NESSUS_POLICY_DIR=/app/policies`。Nessus 中的自定义策略可通过 `GET /policies/{id}/export` 导出为 `.nessus` 文件（见下方“导出 Nessus 实例中的自定义策略”）。容器以 uid 1000（`node`）运行，且根文件系统只读，因此宿主机目录需要允许该用户读写，例如：
 
 ```sh
 mkdir -p policies
@@ -34,6 +36,25 @@ sudo chown 1000:1000 policies
 - `validate_nessus_policy`：校验 XML 合法性、`NessusClientData_v2`/`Policy` 结构、SSH 节点与密码类型、发布日期范围与顺序，并可与期望值（用户名、密码、起止日期）比对。
 
 批量修改时会逐个文件生成 `<原文件名>.<UTC时间戳>.bak` 备份（默认开启），写入前后均执行验证，任何一步失败会从备份回滚该文件。工具返回状态报告，包含每个策略文件路径、状态（`modified`/`unchanged`/`dry_run`/`failed`）、备份路径、变更项（密码打码）、验证检查项及错误信息。日期筛选原有非标准结构（如已有 DynamicPlugins、JSON preference、start/end 节点）会被识别并尽可能原地更新；缺失时追加标准 `<DynamicPlugins><Match>all</Match><Filter>...</Filter></DynamicPlugins>`。
+
+### 导出 Nessus 实例中的自定义策略
+
+如果策略只存在于 Nessus 实例中、宿主机没有 `.nessus` 文件，可从 `nessus-mcp` 容器（已注入 `NESSUS_URL` 和 API Key）调用 Nessus 导出接口写入 `/app/policies`：
+
+```sh
+docker exec -u 0 vulninsight-nessus-mcp-1 node --input-type=module -e "
+import { writeFileSync, chmodSync } from 'node:fs';
+const base = process.env.NESSUS_URL.replace(/\/+$/, '');
+const headers = { 'X-ApiKeys': 'accessKey=' + process.env.NESSUS_ACCESS_KEY + '; secretKey=' + process.env.NESSUS_SECRET_KEY };
+const r = await fetch(base + '/policies/4/export', { headers });
+if (!r.ok) throw new Error('export failed: HTTP ' + r.status);
+const path = '/app/policies/ISA62443VA_04.nessus';
+writeFileSync(path, Buffer.from(await r.arrayBuffer()));
+chmodSync(path, 0o666);
+"
+```
+
+其中 `4` 为策略 ID（可从 `list_policies` 工具结果或 `GET /policies` 获得）。导出后的本地文件仅用于 `inspect`/`modify`/`validate`，修改不会自动同步回 Nessus 实例。
 
 ## 启动与检查
 

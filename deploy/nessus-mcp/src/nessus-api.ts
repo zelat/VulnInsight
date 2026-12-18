@@ -294,7 +294,7 @@ const normalizePluginDetails = (pluginId: string, data: any) => {
 const TEMPLATE_NAME_CANDIDATES: Record<string, string[]> = {
   'basic-network-scan': ['basic', 'discovery'],
   'web-app-scan': ['webapp', 'web_app', 'scan_webapp'],
-  'compliance-scan': ['pci_asv', 'policy_compliance', 'offline_config_audit', 'pci_quarterly_external', 'audit_cloud_infra']
+  'compliance-scan': ['compliance', 'pci_asv', 'policy_compliance', 'offline_config_audit', 'pci_quarterly_external', 'audit_cloud_infra']
 };
 
 const fetchRealScanTemplates = async (): Promise<any[]> => {
@@ -359,14 +359,75 @@ export const getScanTemplates = async () => {
   };
 };
 
+export interface StartScanPolicy {
+  id?: string | number;
+  name?: string;
+}
+
+/**
+ * List user-defined scan policies from the Nessus instance.
+ */
+export const listPolicies = async () => {
+  if (config.useMock) {
+    return { policies: [] as Array<{ id: string; name: string; description: string }> };
+  }
+
+  const data = await nessusRequest<{ policies?: any[] }>('/policies');
+  const policies = Array.isArray(data?.policies) ? data.policies : [];
+  return {
+    policies: policies.map((p) => ({
+      id: String(p.id),
+      name: typeof p.name === 'string' ? p.name : String(p.id),
+      description: p.description ?? ''
+    }))
+  };
+};
+
+/**
+ * Resolve a user-defined policy by id or name and fetch its template UUID
+ * (the UUID that Nessus expects in POST /scans for that policy).
+ */
+const resolvePolicy = async (policy: StartScanPolicy): Promise<{ id: string; name: string; uuid: string }> => {
+  const data = await nessusRequest<{ policies?: any[] }>('/policies');
+  const policies = Array.isArray(data?.policies) ? data.policies : [];
+
+  let match: any;
+  if (policy.id !== undefined && policy.id !== null && String(policy.id).trim() !== '') {
+    const id = String(policy.id).trim();
+    match = policies.find((p) => String(p.id) === id);
+  } else if (policy.name) {
+    const name = policy.name.trim().toLowerCase();
+    match =
+      policies.find((p) => typeof p.name === 'string' && p.name.trim().toLowerCase() === name) ??
+      policies.find((p) => typeof p.name === 'string' && p.name.toLowerCase().includes(name));
+  }
+
+  if (!match) {
+    const requested = policy.id !== undefined ? `policy_id=${policy.id}` : `policy_name="${policy.name}"`;
+    const available = policies.map((p) => `${p.id}:${p.name}`).join(', ') || '(none)';
+    throw new Error(`Nessus policy not found for ${requested}. Available policies: ${available}. Use the list_policies tool to see available policies.`);
+  }
+
+  const policyId = String(match.id);
+  const detail = await nessusRequest<any>(`/policies/${encodeURIComponent(policyId)}`);
+  const uuid = detail?.uuid ?? detail?.template_uuid ?? match.template_uuid ?? match.uuid;
+  if (!uuid) {
+    throw new Error(`Nessus policy "${match.name}" (id ${policyId}) has no template UUID and cannot be used to create a scan.`);
+  }
+
+  return { id: policyId, name: match.name ?? policyId, uuid: String(uuid) };
+};
+
 /**
  * Start a new scan
  * @param target Target IP or hostname
- * @param scanType Type of scan to run
+ * @param scanType Built-in scan type to run (used when no custom policy is provided)
+ * @param policy Optional user-defined policy to run instead of a built-in template
  */
-export const startScan = async (target: string, scanType: string) => {
+export const startScan = async (target: string, scanType: string, policy?: StartScanPolicy) => {
   if (config.useMock) {
-    const scanId = createMockScan(target, scanType);
+    const mockType = policy?.name ?? (policy?.id !== undefined ? `policy:${policy.id}` : scanType);
+    const scanId = createMockScan(target, mockType);
     return {
       scan_id: scanId,
       status: 'queued',
@@ -374,18 +435,32 @@ export const startScan = async (target: string, scanType: string) => {
     };
   }
 
-  const { uuid, matchedName } = await resolveTemplateUuid(scanType);
+  let uuid: string;
+  let label: string;
+  let policyId: string | undefined;
+  if (policy && (policy.id !== undefined || policy.name)) {
+    const resolved = await resolvePolicy(policy);
+    uuid = resolved.uuid;
+    label = `policy "${resolved.name}" (id ${resolved.id})`;
+    policyId = resolved.id;
+  } else {
+    const resolved = await resolveTemplateUuid(scanType);
+    uuid = resolved.uuid;
+    label = `template "${resolved.matchedName}"`;
+  }
+
+  const settings: Record<string, unknown> = {
+    name: policyId ? `${label} - ${target} - ${new Date().toISOString()}` : `${scanType} - ${target} - ${new Date().toISOString()}`,
+    text_targets: target,
+    enabled: true
+  };
+  if (policyId !== undefined) {
+    settings.policy_id = /^\d+$/.test(policyId) ? Number(policyId) : policyId;
+  }
 
   const created = await nessusRequest<{ scan?: { id?: number | string } }>('/scans', {
     method: 'POST',
-    body: {
-      uuid,
-      settings: {
-        name: `${scanType} - ${target} - ${new Date().toISOString()}`,
-        text_targets: target,
-        enabled: true
-      }
-    }
+    body: { uuid, settings }
   });
 
   const scanId = created?.scan?.id;
@@ -397,13 +472,13 @@ export const startScan = async (target: string, scanType: string) => {
     await nessusRequest(`/scans/${scanId}/launch`, { method: 'POST' });
   } catch (launchError) {
     const reason = launchError instanceof Error ? launchError.message : String(launchError);
-    throw new Error(`Scan ${scanId} was created (template "${matchedName}") but could not be launched: ${reason}`);
+    throw new Error(`Scan ${scanId} was created (${label}) but could not be launched: ${reason}`);
   }
 
   return {
     scan_id: String(scanId),
     status: 'queued',
-    message: `Scan created and launched successfully using template "${matchedName}"`
+    message: `Scan created and launched successfully using ${label}`
   };
 };
 

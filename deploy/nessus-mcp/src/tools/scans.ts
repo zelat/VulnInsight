@@ -5,6 +5,7 @@
 import { z } from 'zod';
 import {
   getScanTemplates,
+  listPolicies,
   startScan,
   getScanStatus,
   getScanResults,
@@ -83,11 +84,74 @@ export const listScanTemplatesToolHandler = async () => {
 };
 
 /**
+ * Tool to list user-defined Nessus policies
+ */
+export const listPoliciesToolSchema = {
+  name: 'list_policies',
+  description: 'List user-defined Nessus scan policies (including custom compliance policies) with their id and name, for use with start_scan policy_id/policy_name',
+  inputSchema: {
+    type: 'object',
+    properties: {}
+  },
+  outputSchema: {
+    type: 'object',
+    properties: {
+      policies: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            name: { type: 'string' },
+            description: { type: 'string' }
+          },
+          required: ['id', 'name']
+        }
+      }
+    },
+    required: ['policies']
+  },
+  annotations: {
+    title: 'List Policies',
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true
+  }
+};
+
+export const listPoliciesToolHandler = async () => {
+  try {
+    const policies = await listPolicies();
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(policies, null, 2)
+        }
+      ],
+      structuredContent: policies
+    };
+  } catch (error) {
+    const mcpError = handleNessusApiError(error);
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `Error: ${mcpError.message}`
+        }
+      ],
+      isError: true
+    };
+  }
+};
+
+/**
  * Tool to start a new scan
  */
 export const startScanToolSchema = {
   name: 'start_scan',
-  description: 'Start a new vulnerability scan against a target',
+  description: 'Start a new vulnerability scan against a target. Either specify a built-in scan_type, or use policy_id/policy_name to run a user-defined Nessus policy (see list_policies).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -97,10 +161,18 @@ export const startScanToolSchema = {
       },
       scan_type: {
         type: 'string',
-        description: 'Type of scan to run (basic-network-scan, web-app-scan, compliance-scan)'
+        description: 'Built-in type of scan to run (basic-network-scan, web-app-scan, compliance-scan). Required unless policy_id or policy_name is provided.'
+      },
+      policy_id: {
+        type: ['string', 'number'],
+        description: 'ID of a user-defined Nessus policy to run (from list_policies). Overrides scan_type.'
+      },
+      policy_name: {
+        type: 'string',
+        description: 'Name of a user-defined Nessus policy to run (from list_policies). Overrides scan_type.'
       }
     },
-    required: ['target', 'scan_type']
+    required: ['target']
   },
   outputSchema: {
     type: 'object',
@@ -123,14 +195,32 @@ export const startScanToolSchema = {
 export const startScanToolHandler = async (args: Record<string, unknown>) => {
   try {
     // Validate arguments
-    const targetSchema = z.string().min(1);
-    const scanTypeSchema = z.enum(['basic-network-scan', 'web-app-scan', 'compliance-scan']);
-
     const target = validateTarget(args.target);
-    const scanType = validateScanType(args.scan_type);
+
+    let policyId: string | number | undefined;
+    if (args.policy_id !== undefined && args.policy_id !== null && args.policy_id !== '') {
+      if (typeof args.policy_id !== 'string' && typeof args.policy_id !== 'number') {
+        throw new Error('policy_id must be a string or number');
+      }
+      policyId = args.policy_id;
+    }
+
+    let policyName: string | undefined;
+    if (args.policy_name !== undefined && args.policy_name !== null && args.policy_name !== '') {
+      if (typeof args.policy_name !== 'string') {
+        throw new Error('policy_name must be a string');
+      }
+      policyName = args.policy_name.trim();
+      if (!policyName) policyName = undefined;
+    }
+
+    let scanType: string | undefined;
+    if (policyId === undefined && !policyName) {
+      scanType = validateScanType(args.scan_type);
+    }
 
     // Start the scan
-    const result = await startScan(target, scanType);
+    const result = await startScan(target, scanType ?? '', { id: policyId, name: policyName });
 
     return {
       content: [
