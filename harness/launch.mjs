@@ -75,9 +75,13 @@ const childEnv = {
 for (const key of ['DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL']) {
   if (setting(key)) childEnv[key] = setting(key);
 }
+const autoMcp = (setting('NESSUS_MCP_AUTO_REGISTER') || 'false').trim().toLowerCase();
+const autoRegisterNessusMcp = ['1', 'true', 'yes', 'on'].includes(autoMcp);
+const patches = [resolve(import.meta.dirname, 'cordis.patch.yml')];
+if (autoRegisterNessusMcp) patches.push(resolve(import.meta.dirname, 'nessus-mcp.patch.yml'));
 const child = spawn(process.execPath, [
   resolve(root, 'node_modules/@deepseek-ai/dsh/lib/bin.js'),
-  'vulnsight', '--patch', resolve(import.meta.dirname, 'cordis.patch.yml'),
+  'vulnsight', ...patches.flatMap(patch => ['--patch', patch]),
   '--host', '127.0.0.1', '--port', String(port), '--no-open',
 ], { cwd: workspace, env: childEnv, stdio: 'inherit' });
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));

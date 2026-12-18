@@ -54,8 +54,8 @@ export function TeamBarChart({ teams, onSelectTeam }: TeamBarChartProps) {
 
   return (
     <SectionCard
-      title="团队负载分布"
-      description="各团队在管项目数与待处理任务量（点击查看团队项目）"
+      title="产品负责人负载分布"
+      description="各产品负责人在管项目数与待处理任务量（点击查看该产品负责人项目）"
       action={
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">
@@ -97,14 +97,14 @@ export function TeamBarChart({ teams, onSelectTeam }: TeamBarChartProps) {
             </span>
           </span>
         ) : (
-          <span>悬停查看团队负载，点击查看该团队项目明细</span>
+          <span>悬停查看产品负责人负载，点击查看该产品负责人项目明细</span>
         )}
       </div>
 
       {teams.length === 0 ? (
         <EmptyState
-          title="还没有可统计的团队数据"
-          description="当项目归属到团队或负责人后，这里会自动展示负载分布。"
+          title="还没有可统计的产品负责人数据"
+          description="当项目填写产品负责人或运维负责人后，这里会自动展示负载分布。"
           icon={<Users className="h-6 w-6" />}
           className="h-[220px]"
         />
@@ -115,7 +115,7 @@ export function TeamBarChart({ teams, onSelectTeam }: TeamBarChartProps) {
             className="h-auto"
             style={{ width: '100%', minWidth: width }}
             role="img"
-            aria-label="团队负载分布柱状图"
+            aria-label="产品负责人负载分布柱状图"
           >
             {TICKS.map((tick) => {
               const y = PADDING.top + PLOT_H - (tick / 4) * PLOT_H;

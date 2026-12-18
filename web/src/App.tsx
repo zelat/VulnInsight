@@ -133,7 +133,7 @@ export default function App() {
   }
 
   const breadcrumb = {
-    admin: '项目监控看板', harness: 'Harness 配置', projects: '项目管理', 'project-detail': '项目详情',
+    admin: 'Dashboard', harness: 'Harness 配置', projects: '项目管理', 'project-detail': '项目详情',
   }[route.name];
   return (
     <AppShell user={user} onLogout={() => void handleLogout()} theme={theme}

@@ -86,12 +86,11 @@ function csvEscape(value: string): string {
 export function delayedProjectsCsv(projects: ProjectDto[]): string {
   const headers = [
     '项目名称',
-    '负责团队',
-    '负责人',
+    '产品负责人',
+    '运维负责人',
     '计划完成时间',
     '延期天数',
     '项目状态',
-    '阻塞原因',
     '最近催办',
   ];
   const rows = projects.map((project) => [
@@ -101,7 +100,6 @@ export function delayedProjectsCsv(projects: ProjectDto[]): string {
     project.planDueAt || '',
     String(project.delayDays),
     LIFECYCLE_LABELS[project.lifecycleStatus],
-    project.blockerReason || '',
     project.lastRemindedAt || '',
   ]);
   const body = [headers, ...rows]

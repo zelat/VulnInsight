@@ -177,7 +177,7 @@ export function DashboardPage() {
     <div className="space-y-3">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight md:text-2xl">项目监控看板</h1>
+          <h1 className="text-xl font-semibold tracking-tight md:text-2xl">Dashboard</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             管理员视角 · 全量项目状态统一监控，每 5 秒自动同步
             {lastSync ? ` · 最近同步 ${formatTime(lastSync)}` : ''}

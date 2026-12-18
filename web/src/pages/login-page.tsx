@@ -61,7 +61,7 @@ export function LoginPage({ onSuccess, workbench = false }: LoginPageProps) {
           </div>
           <h1 className="mt-4 text-xl font-semibold tracking-tight">VulnInsight</h1>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            {workbench ? '使用项目账号登录工作台' : '项目监控看板 · 统一掌握项目状态与延期风险'}
+            {workbench ? '使用项目账号登录工作台' : 'Dashboard · 统一掌握项目状态与延期风险'}
           </p>
         </div>
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -458,7 +458,8 @@ test('project context follows version and environment changes and includes only 
   };
   const request = { ...choice, message: '项目进度' };
   const { sessionId } = await (await post('ai/chat', request)).json();
-  assert.ok(sessionId);
+  assert.equal(sessionId, 'v1');
+  assert.equal(ctx.store.findSession('v1')?.versionId, first);
   await post('projects/update', {
     id: projectId, description: '更新后的内容', envUrl: '[2001:db8::2]:2222',
     sshUsername: 'updated-user', sshPassword: 'new-test-password',
@@ -485,6 +486,40 @@ test('project context follows version and environment changes and includes only 
   assert.equal(parse(read(cwd)).artifacts.reports.length, 0);
   assert.equal((await post('projects/versions/delete', { projectId, versionId: second })).status, 200);
   assert.equal(parse(read(cwd)).currentVersion.id, first);
+});
+
+test('AI collaboration session ids prefer version numbers and avoid collisions', async t => {
+  const harness = await startHarness();
+  t.after(harness.close);
+  const token = await register(harness.baseUrl, 'sessionv', 'test-session-12345');
+  const post = (path: string, body: object) => fetch(harness.baseUrl + '/api/user/' + path, authJson(token, body));
+  const status = harness.ctx.ai.status();
+  harness.ctx.ai.status = () => ({ ...status, configured: true });
+  harness.ctx.ai.chat = async input => ({ sessionId: input.sessionId!, reply: '收到', finishReason: null });
+
+  const projectId = (await (await post('projects/create', { name: '会话版本号项目' })).json()).project.id;
+  const v21 = (await (await post('projects/versions/create', { projectId, number: 'v2.1' })).json()).version.id;
+  const v22 = (await (await post('projects/versions/create', { projectId, number: 'v2.2' })).json()).version.id;
+
+  const firstChat = await (await post('ai/chat', { projectId, versionId: v21, message: '分析版本' })).json();
+  assert.equal(firstChat.sessionId, 'v2.1');
+  assert.equal(harness.ctx.store.findSession('v2.1')?.versionId, v21);
+  assert.equal((await post('ai/chat', { projectId, versionId: v21, message: '继续', sessionId: 'v2.1' })).status, 200);
+
+  const secondChat = await (await post('ai/chat', { projectId, versionId: v21, message: '新对话' })).json();
+  assert.equal(secondChat.sessionId, 'v2.1-2');
+  assert.equal(harness.ctx.store.findSession('v2.1-2')?.versionId, v21);
+  const otherVersion = await (await post('ai/chat', { projectId, versionId: v22, message: '另一个版本' })).json();
+  assert.equal(otherVersion.sessionId, 'v2.2');
+  assert.equal(harness.ctx.store.findSession('v2.2')?.versionId, v22);
+
+  const otherProject = (await (await post('projects/create', { name: '另一个会话项目' })).json()).project.id;
+  const otherV21 = (await (await post('projects/versions/create', { projectId: otherProject, number: 'v2.1' })).json()).version.id;
+  const collided = await (await post('ai/chat', { projectId: otherProject, versionId: otherV21, message: '跨项目同版本号' })).json();
+  assert.equal(collided.sessionId, 'v2.1-3');
+  assert.equal(harness.ctx.store.findSession('v2.1-3')?.projectId, otherProject);
+
+  assert.equal((await post('ai/chat', { projectId, versionId: v21, message: '非法会话', sessionId: 'bad/id' })).status, 400);
 });
 
 test('product versions isolate same-name documents, history, and links', async t => {
@@ -646,7 +681,11 @@ test('managed patch releases require two independent clean scans and the install
   assert.equal((await post('release', ids)).status, 409);
   assert.equal((await post('versions/stage', { ...ids, pipelineStage: 'release' })).status, 409);
   const baseline = scan('baseline', '10', 'high').reports.baseline.name;
+  const afterBaseline = await detail();
+  assert.equal(afterBaseline.productVersions.find((v: { id: string }) => v.id === versionId).pipelineStage, 'vuln_report');
+  run('report');
   const initial = await detail();
+  assert.equal(initial.productVersions.find((v: { id: string }) => v.id === versionId).pipelineStage, 'patch_dev');
   assert.equal(initial.scans[0].severity.high, 3);
   assert.equal(initial.scans[0].scanTool, 'Nessus');
   const html = await fetch(base + 'artifacts/download?id=' + projectId + '&versionId=' + versionId +
@@ -678,4 +717,231 @@ test('managed patch releases require two independent clean scans and the install
   assert.equal((await post('release', payload)).status, 409);
   writeFileSync(patch, 'fixture');
   assert.equal((await post('release', payload)).status, 200);
+});
+
+test('workflow stage stays in scanning until a completed scan and its raw results are persisted', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const harness = await startHarness();
+  t.after(harness.close);
+  const token = await register(harness.baseUrl, 'stagtest', 'test-stage-12345');
+  const base = harness.baseUrl + '/api/user/projects/';
+  const post = (path: string, body: object) => fetch(base + path, authJson(token, body));
+  const headers = { Authorization: 'Bearer ' + token };
+  const target = '192.0.2.11';
+  const projectId = (await (await post('create', { name: '阶段验证', envUrl: target })).json()).project.id;
+  const versionId = (await (await post('versions/create', { projectId, number: 'v1' })).json()).version.id;
+  const detail = async () => (await fetch(base + 'detail?id=' + projectId + '&versionId=' + versionId, { headers })).json();
+  const stageOf = async () => {
+    const data = await detail();
+    return {
+      stage: data.productVersions.find((v: { id: string }) => v.id === versionId).pipelineStage,
+      message: data.patchWorkflow?.message as string | undefined,
+      summaryStage: data.versionSummaries.find((v: { versionId: string }) => v.versionId === versionId).pipelineStage,
+      scans: data.scans as unknown[],
+    };
+  };
+  const folder = join(harness.ctx.workspaceRoot, projectId, 'versions', versionId);
+  const script = join(import.meta.dirname, '../../skills/vuln-patch-mg/scripts/workflow.mjs');
+  const run = (...args: string[]) => JSON.parse(execFileSync(process.execPath, [script, folder, ...args],
+    { encoding: 'utf8', stdio: 'pipe' }));
+  const resultPath = join(folder, 'result.json');
+  const writeResult = (id: string, overrides: { status?: string; complete?: boolean } = {}) => {
+    const now = new Date();
+    const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now);
+    writeFileSync(resultPath, JSON.stringify({
+      policy: { verified: true, policy_id: 4, published_through: day, modified_through: day },
+      result: {
+        target, scan_id: id, simulated: false, complete: overrides.complete ?? true,
+        status: overrides.status ?? 'completed', start_time: now, end_time: now,
+        hosts: [{ host: target, credentialed: true }],
+        summary: { total_hosts: 1, total_vulnerabilities: 1 },
+        vulnerabilities: [{ plugin_id: 10, name: 'demo', count: 1, severity: 'high', plugin_output: 'Path : /opt/demo.jar' }],
+      },
+    }));
+  };
+
+  run('begin', target);
+  assert.equal((await stageOf()).stage, 'vuln_scan');
+  run('started', '21');
+  const scanning = await stageOf();
+  assert.equal(scanning.stage, 'vuln_scan');
+  assert.equal(scanning.summaryStage, 'vuln_scan');
+  assert.match(scanning.message ?? '', /漏洞扫描中/);
+
+  writeResult('21', { status: 'running' });
+  assert.throws(() => run('baseline', resultPath), /已完成真实扫描/);
+  assert.equal((await stageOf()).stage, 'vuln_scan');
+
+  writeResult('21', { complete: false });
+  const incomplete = run('baseline', resultPath);
+  assert.equal(incomplete.next, 'baseline');
+  assert.equal(incomplete.reports.baseline.valid, false);
+  const afterIncomplete = await stageOf();
+  assert.equal(afterIncomplete.stage, 'vuln_scan');
+  assert.match(afterIncomplete.message ?? '', /扫描覆盖未核实/);
+
+  run('started', '22');
+  writeResult('22');
+  const baselineState = run('baseline', resultPath);
+  assert.equal(baselineState.next, 'report');
+  assert.equal(baselineState.reports.baseline.raw, '.vuln-patch-mg-raw/baseline-22.json');
+  const rawPath = join(folder, baselineState.reports.baseline.raw);
+  const rawContent = readFileSync(rawPath, 'utf8');
+  const ready = await stageOf();
+  assert.equal(ready.stage, 'vuln_report');
+  assert.equal(ready.summaryStage, 'vuln_report');
+  assert.match(ready.message ?? '', /核对漏洞分析报告/);
+  assert.equal(ready.scans.length, 2);
+
+  writeFileSync(rawPath, rawContent.replace('"complete":true', '"complete":false'));
+  assert.throws(() => run('report'), /原始扫描结果/);
+  const tampered = await stageOf();
+  assert.equal(tampered.stage, 'vuln_scan');
+  assert.match(tampered.message ?? '', /等待初扫扫描任务完成且原始扫描结果完整入库/);
+
+  writeFileSync(rawPath, rawContent);
+  assert.equal((await stageOf()).stage, 'vuln_report');
+  assert.equal(run('report').next, 'package');
+  assert.equal((await stageOf()).stage, 'patch_dev');
+});
+
+test('version workflow returns native prompt and supports start, pause, resume and conflict guards', async () => {
+  const harness = await startHarness();
+  try {
+    const token = await login(harness.baseUrl, 'admin', 'Admin@12345');
+    const auth = { Authorization: `Bearer ${token}` };
+    const post = (path: string, body: unknown) =>
+      fetch(`${harness.baseUrl}/api/user/${path}`, authJson(token, body));
+    const waitFor = async (
+      predicate: () => boolean | Promise<boolean>,
+      timeout = 1000,
+    ) => {
+      const deadline = Date.now() + timeout;
+      while (Date.now() < deadline) {
+        if (await predicate()) return;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      throw new Error('waitFor timed out');
+    };
+    const create = await post('projects/create', { name: '流程项目', version: 'v1.0' });
+    assert.equal(create.status, 201);
+    const projectId = (await create.json()).project.id as string;
+    const initialDetail = (await (await fetch(
+      `${harness.baseUrl}/api/user/projects/detail?id=${projectId}`, { headers: auth },
+    )).json()) as {
+      selectedVersionId: string;
+      productVersions: Array<{ id: string; number: string }>;
+    };
+    const versionId = initialDetail.selectedVersionId;
+    const versionNumber = initialDetail.productVersions[0]!.number;
+    const workflowUrl = `${harness.baseUrl}/api/user/projects/workflow`;
+
+    const statusOf = async () => {
+      const response = await fetch(`${workflowUrl}/status?projectId=${projectId}&versionId=${versionId}`, { headers: auth });
+      assert.equal(response.status, 200);
+      return ((await response.json()) as {
+        workflow: { status: string; sessionId?: string; message: string; error: string; revision: number };
+      }).workflow;
+    };
+    const messagesOf = async (sessionId: string) => {
+      const response = await fetch(`${harness.baseUrl}/api/user/sessions/messages?sessionId=${sessionId}`, { headers: auth });
+      assert.equal(response.status, 200);
+      return ((await response.json()) as {
+        session: { kind?: string; versionId?: string; title: string };
+        messages: Array<{ role: string; content: string }>;
+      });
+    };
+
+    assert.equal((await statusOf()).status, 'idle');
+    harness.ctx.ai.status = () => ({
+      configured: false,
+      missing: ['DSH_HOME'],
+      profile: 'sdk',
+      provider: 'deepseek-official',
+      model: 'test-model',
+      dshHomeConfigured: false,
+      dshBinConfigured: false,
+      apiKeyProvided: false,
+      hint: '请配置 DSH_HOME',
+    });
+    const unconfigured = await post('projects/workflow/start', { projectId, versionId });
+    assert.equal(unconfigured.status, 503);
+    assert.deepEqual(await statusOf(), {
+      projectId, versionId, status: 'idle', message: '尚未启动', error: '', revision: 0, updatedAt: '',
+    });
+
+    harness.ctx.ai.status = () => ({
+      configured: true,
+      missing: [],
+      profile: 'default',
+      provider: 'deepseek',
+      model: 'test-model',
+      dshHomeConfigured: true,
+      dshBinConfigured: true,
+      apiKeyProvided: true,
+    });
+    const chatCalls: unknown[] = [];
+    harness.ctx.ai.chat = async (input) => {
+      chatCalls.push(input);
+      return { sessionId: input.sessionId ?? 'unused', reply: '不应由服务端直接触发', finishReason: 'stop' };
+    };
+
+    const firstStart = await post('projects/workflow/start', { projectId, versionId });
+    assert.equal(firstStart.status, 200);
+    const started = (await firstStart.json()) as {
+      workflow: { status: string; sessionId?: string; message: string };
+      prompt: string;
+    };
+    assert.equal(started.workflow.status, 'running');
+    assert.equal(started.workflow.sessionId, undefined);
+    assert.equal(chatCalls.length, 0, '启动仅返回上下文 prompt，不应由服务端直接调用 AI');
+    assert.match(started.prompt, /^\/goal /);
+    assert.match(started.prompt, /vuln-patch-mg/);
+    assert.ok(started.prompt.includes(`版本「${versionNumber}」`));
+    assert.match(started.prompt, /漏洞处理流程任务/);
+    assert.match(started.prompt, /项目资料/);
+    assert.match(started.prompt, /"productVersion"|"name"|流程项目/);
+    assert.ok(started.prompt.length > 300);
+
+    const duplicate = await post('projects/workflow/start', { projectId, versionId });
+    assert.equal(duplicate.status, 409);
+    assert.match(((await duplicate.json()) as { error: string }).error, /运行中/);
+
+    const detail = (await (await fetch(
+      `${harness.baseUrl}/api/user/projects/detail?id=${projectId}&versionId=${versionId}`, { headers: auth },
+    )).json()) as {
+      workflow: { status: string; sessionId?: string };
+      sessions: Array<{ id: string; kind?: string; versionId?: string }>;
+    };
+    assert.equal(detail.workflow.status, 'running');
+    assert.equal(detail.workflow.sessionId, undefined);
+    assert.equal(detail.sessions.some(item => item.kind === 'workflow'), false);
+
+    const pause = await post('projects/workflow/pause', { projectId, versionId });
+    assert.equal(pause.status, 200);
+    const paused = ((await pause.json()) as { workflow: { status: string; message: string } }).workflow;
+    assert.equal(paused.status, 'paused');
+    assert.match(paused.message, /暂停/);
+    assert.equal((await post('projects/workflow/pause', { projectId, versionId })).status, 409);
+    const startWhilePaused = await post('projects/workflow/start', { projectId, versionId });
+    assert.equal(startWhilePaused.status, 409);
+    assert.match(((await startWhilePaused.json()) as { error: string }).error, /已暂停/);
+    assert.equal((await statusOf()).status, 'paused');
+
+    const resume = await post('projects/workflow/resume', { projectId, versionId });
+    assert.equal(resume.status, 200);
+    assert.equal(((await resume.json()) as { workflow: { status: string } }).workflow.status, 'running');
+    assert.equal((await post('projects/workflow/resume', { projectId, versionId })).status, 409);
+    assert.equal((await statusOf()).status, 'running');
+
+    const longMessage = '上'.repeat(9000);
+    const longChat = await fetch(`${harness.baseUrl}/api/user/ai/chat`, authJson(token, {
+      projectId,
+      message: longMessage,
+    }));
+    assert.equal(longChat.status, 200);
+    await longChat.text();
+  } finally {
+    await harness.close();
+  }
 });

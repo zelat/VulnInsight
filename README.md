@@ -18,7 +18,7 @@ docker compose ps
 
 默认访问 [VulnInsight 工作台](http://127.0.0.1:3080/)，API 端口为 8787。如果本机已经运行一套，启动时可以换用其他端口，例如 `PORT=18787 DSH_WEB_PORT=13080 docker compose up -d --build --wait`。Docker 仅发布宿主机回环地址。首次登录与下文的本地部署使用同一套账号初始化规则。
 
-同一 Compose 文件也启动 [Nessus MCP 服务](deploy/nessus-mcp/README.md)。镜像以 [Cyreslab-AI/nessus-mcp-server](https://github.com/Cyreslab-AI/nessus-mcp-server) 原版为基础，保留全部原版工具并新增本地 `.nessus` 策略文件的 SSH 凭据与漏洞发布日期筛选修改工具，通过 Streamable HTTP 提供 MCP 接口，默认使用模拟数据。在根目录 `.env` 配置 `NESSUS_URL`、`NESSUS_ACCESS_KEY`、`NESSUS_SECRET_KEY` 后连接真实 Nessus；使用自签名证书时可设置 `NESSUS_ALLOW_SELF_SIGNED=true`。策略文件目录通过 `NESSUS_POLICY_HOST_DIR`（默认 `./policies`）挂载到容器 `/app/policies`，需允许容器内 uid 1000 读写。宿主机上的 Agent 使用 `http://127.0.0.1:8791/mcp`，同一 Compose 网络中的 Agent 使用 `http://nessus-mcp:8791/mcp`。DSH 工作台启动时注册 nessus-mcp 和 vuln-patch-mg，使用策略 4 进行当日截止日期校验；流程和发布要求见 [技能说明](skills/vuln-patch-mg/SKILL.md)。
+同一 Compose 文件也启动 [Nessus MCP 服务](deploy/nessus-mcp/README.md)。镜像以 [Cyreslab-AI/nessus-mcp-server](https://github.com/Cyreslab-AI/nessus-mcp-server) 原版为基础，保留全部原版工具并新增本地 `.nessus` 策略文件的 SSH 凭据与漏洞发布日期筛选修改工具，通过 Streamable HTTP 提供 MCP 接口，默认使用模拟数据。在根目录 `.env` 配置 `NESSUS_URL`、`NESSUS_ACCESS_KEY`、`NESSUS_SECRET_KEY` 后连接真实 Nessus；使用自签名证书时可设置 `NESSUS_ALLOW_SELF_SIGNED=true`。策略文件目录通过 `NESSUS_POLICY_HOST_DIR`（默认 `./policies`）挂载到容器 `/app/policies`，需允许容器内 uid 1000 读写。宿主机上的 Agent 使用 `http://127.0.0.1:8791/mcp`，同一 Compose 网络中的 Agent 使用 `http://nessus-mcp:8791/mcp`。DSH 工作台默认不自动注册 nessus-mcp，可在工作台 UI 的「连接器/MCP」中手动添加；设置 `NESSUS_MCP_AUTO_REGISTER=true` 可改为启动时自动注册（使用 `NESSUS_MCP_URL`）。`vuln-patch-mg` 技能的说明会随工作台加载，使用策略 4 进行当日截止日期校验；流程和发布要求见 [技能说明](skills/vuln-patch-mg/SKILL.md)。
 
 执行 `docker compose logs -f` 查看日志，使用 `docker compose down` 停止并保留数据卷。更新代码后重新执行 `docker compose up -d --build --wait`。
 
@@ -27,8 +27,10 @@ docker compose ps
 在仓库根目录运行 [init.sh](init.sh)。脚本先构建镜像，再重建并启动根目录 Compose 中的所有服务，等待健康检查通过后显示状态。
 
 ```sh
-./init.sh                             # 重建镜像并启动，保留数据
+./init.sh                             # 重建镜像并启动，保留数据（MCP 开关取 .env，默认不自动注册）
 ./init.sh --reset-data --no-cache       # 重置数据并禁用镜像构建缓存
+./init.sh --ui-mcp                      # 关闭 nessus-mcp 自动注册，改由工作台 UI 管理
+./init.sh --auto-mcp                    # 启用 nessus-mcp 自动注册
 ```
 
 **`--reset-data` 会删除当前 Compose 项目的数据卷**，包括数据库、账号、项目文件及 DSH 会话和设置。请先备份需要保留的数据。脚本只操作根目录 Compose 管理的资源，仓库里的 `.env` 和本机直接运行时的 `server/data` 会保留。重置后使用初始管理员账号登录，项目列表为空。

@@ -83,6 +83,17 @@ export function Sidebar({
             </div>
           )}
           <div className="space-y-1">
+            {user.isAdmin && (
+              <a
+                href="#/admin"
+                onClick={onCloseMobile}
+                title="Dashboard"
+                className={navItemClass(adminActive)}
+              >
+                <LayoutDashboard className="h-4 w-4 shrink-0" />
+                {!collapsed && <span className="truncate">Dashboard</span>}
+              </a>
+            )}
             <a
               href="#/projects"
               onClick={onCloseMobile}
@@ -102,15 +113,6 @@ export function Sidebar({
                 系统管理
               </div>
             )}
-            <a
-              href="#/admin"
-              onClick={onCloseMobile}
-              title="项目监控看板"
-              className={navItemClass(adminActive)}
-            >
-              <LayoutDashboard className="h-4 w-4 shrink-0" />
-              {!collapsed && <span className="truncate">项目监控看板</span>}
-            </a>
             <a
               href="#/harness"
               onClick={onCloseMobile}

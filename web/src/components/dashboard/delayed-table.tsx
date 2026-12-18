@@ -78,7 +78,6 @@ export function DelayedTable({
         project.name,
         project.owner,
         teamOf(project),
-        project.blockerReason,
         project.product,
         project.version,
       ]
@@ -160,7 +159,7 @@ export function DelayedTable({
             <Input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="搜索项目、负责人、团队、阻塞原因…"
+              placeholder="搜索项目、产品负责人、运维负责人…"
               className="h-8 pl-8 text-xs"
               aria-label="搜索延期项目"
             />
@@ -169,9 +168,9 @@ export function DelayedTable({
             value={teamFilter}
             onChange={(event) => onTeamFilterChange(event.target.value)}
             className="h-8 w-36 text-xs"
-            aria-label="按团队筛选"
+            aria-label="按产品负责人筛选"
           >
-            <option value="">全部团队</option>
+            <option value="">全部产品负责人</option>
             {teams.map((team) => (
               <option key={team} value={team}>
                 {team}
@@ -210,7 +209,7 @@ export function DelayedTable({
       ) : rows.length === 0 ? (
         <EmptyState
           title="没有匹配筛选条件的延期项目"
-          description="可以调整搜索关键词、团队或清除状态筛选后重试。"
+          description="可以调整搜索关键词、产品负责人或清除状态筛选后重试。"
           icon={<Inbox className="h-6 w-6" />}
           action={
             hasFilters ? (
@@ -227,13 +226,10 @@ export function DelayedTable({
               <thead className="bg-muted/50 text-xs text-muted-foreground">
                 <tr>
                   {renderSortHeader('name', '项目名称', 'min-w-[220px]')}
-                  {renderSortHeader('team', '负责团队')}
-                  {renderSortHeader('owner', '负责人')}
+                  {renderSortHeader('team', '产品负责人')}
+                  {renderSortHeader('owner', '运维负责人')}
                   {renderSortHeader('planDueAt', '计划完成时间')}
                   {renderSortHeader('delayDays', '延期天数')}
-                  <th scope="col" className="min-w-[200px] px-3 py-2.5 text-left font-medium">
-                    阻塞原因
-                  </th>
                   <th scope="col" className="px-3 py-2.5 text-left font-medium">
                     最近催办
                   </th>
@@ -278,11 +274,6 @@ export function DelayedTable({
                       <td className="whitespace-nowrap px-3 py-2.5">
                         <span className="font-mono text-xs font-medium tabular-nums text-amber-600 dark:text-amber-400">
                           延期 {project.delayDays} 天
-                        </span>
-                      </td>
-                      <td className="px-3 py-2.5 text-[13px] text-muted-foreground">
-                        <span className="line-clamp-2 max-w-[260px]" title={project.blockerReason}>
-                          {project.blockerReason || '—'}
                         </span>
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs tabular-nums text-muted-foreground">

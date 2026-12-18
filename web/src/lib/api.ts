@@ -15,6 +15,8 @@ import type {
   ScanRecordDto,
   SessionMessageDto,
   UserDto,
+  VersionWorkflowRunDto,
+  VersionWorkflowStartResult,
 } from './types';
 
 const TOKEN_KEY = 'vulnsight_token';
@@ -130,6 +132,44 @@ export async function remindProject(id: string): Promise<ProjectDto> {
     { method: 'POST' },
   );
   return data.project;
+}
+
+export async function startVersionWorkflow(projectId: string, versionId: string): Promise<VersionWorkflowStartResult> {
+  const data = await request<{ workflow: VersionWorkflowRunDto; prompt: string }>(
+    '/api/user/projects/workflow/start',
+    {
+      method: 'POST',
+      body: JSON.stringify({ projectId, versionId }),
+    },
+  );
+  return { workflow: data.workflow, prompt: data.prompt };
+}
+
+export async function pauseVersionWorkflow(projectId: string, versionId: string): Promise<VersionWorkflowRunDto> {
+  const data = await request<{ workflow: VersionWorkflowRunDto }>('/api/user/projects/workflow/pause', {
+    method: 'POST',
+    body: JSON.stringify({ projectId, versionId }),
+  });
+  return data.workflow;
+}
+
+export async function resumeVersionWorkflow(projectId: string, versionId: string): Promise<VersionWorkflowRunDto> {
+  const data = await request<{ workflow: VersionWorkflowRunDto }>('/api/user/projects/workflow/resume', {
+    method: 'POST',
+    body: JSON.stringify({ projectId, versionId }),
+  });
+  return data.workflow;
+}
+
+export async function fetchVersionWorkflowStatus(
+  projectId: string,
+  versionId: string,
+): Promise<VersionWorkflowRunDto> {
+  const data = await request<{ workflow: VersionWorkflowRunDto }>(
+    `/api/user/projects/workflow/status?projectId=${encodeURIComponent(projectId)}&versionId=${encodeURIComponent(versionId)}`,
+    { cache: 'no-store' },
+  );
+  return data.workflow;
 }
 
 export function fetchAiStatus(): Promise<AiStatus> {

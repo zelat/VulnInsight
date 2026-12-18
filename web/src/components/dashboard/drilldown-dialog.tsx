@@ -52,7 +52,7 @@ export function DrilldownDialog({
                   项目名称
                 </th>
                 <th scope="col" className="px-3 py-2 text-left font-medium">
-                  团队 / 负责人
+                  产品负责人 / 运维负责人
                 </th>
                 <th scope="col" className="px-3 py-2 text-left font-medium">
                   状态

@@ -41,7 +41,15 @@ export interface AiChatInput {
   context?: string;
   systemPrompt?: string;
   workspace?: string;
+  rawPrompt?: boolean;
+  shouldCancel?: () => boolean;
   onDelta?: (text: string) => void;
+}
+
+export interface AiControlInput {
+  sessionId: string;
+  message: string;
+  workspace?: string;
 }
 
 export interface AiChatResult {
@@ -114,6 +122,7 @@ function extractDeltaText(notification: HarnessNotification, sessionId: string):
 
 export class AiService {
   private harnesses = new Map<string, DeepSeekHarness>();
+  private activeSessions = new Map<string, string | undefined>();
   private queue: Promise<void> = Promise.resolve();
 
   constructor(private readonly configLoader: () => AiConfig = loadAiConfig) {}
@@ -186,35 +195,63 @@ export class AiService {
 
   async chat(input: AiChatInput): Promise<AiChatResult> {
     const release = await this.acquire();
+    const sessionId = input.sessionId ?? `web-${randomUUID().replaceAll('-', '')}`;
     try {
+      if (input.shouldCancel?.()) {
+        return { sessionId, reply: '', finishReason: 'aborted' };
+      }
       const harness = this.ensureHarness(input.workspace);
-      const sessionId = input.sessionId ?? `web-${randomUUID().replaceAll('-', '')}`;
       let prompt = input.message;
-      if (!input.sessionId || input.context !== undefined) {
+      if (!input.rawPrompt && (!input.sessionId || input.context !== undefined)) {
         prompt = input.workspace
           ? buildChatPrompt(input.context, input.message, input.systemPrompt, '项目资料', '项目成员问题')
           : buildChatPrompt(input.context?.slice(0, 14_000), input.message, input.systemPrompt);
       }
       let streamed = '';
-      const result = await harness.run(prompt, {
-        sessionId,
-        timeZone: 'Asia/Shanghai',
-        onNotification: (notification) => {
-          const text = extractDeltaText(notification, sessionId);
-          if (!text) return;
-          streamed += text;
-          input.onDelta?.(text);
-        },
-      });
-      const reply = result.finalResponse || streamed;
-      return {
-        sessionId: result.sessionId,
-        reply,
-        finishReason: result.finishReason,
-      };
+      this.activeSessions.set(sessionId, input.workspace);
+      try {
+        const result = await harness.run(prompt, {
+          sessionId,
+          timeZone: 'Asia/Shanghai',
+          onNotification: (notification) => {
+            if (input.shouldCancel?.()) return;
+            const text = extractDeltaText(notification, sessionId);
+            if (!text) return;
+            streamed += text;
+            input.onDelta?.(text);
+          },
+        });
+        if (input.shouldCancel?.()) {
+          return { sessionId: result.sessionId, reply: '', finishReason: 'aborted' };
+        }
+        const reply = result.finalResponse || streamed;
+        return {
+          sessionId: result.sessionId,
+          reply,
+          finishReason: result.finishReason,
+        };
+      } finally {
+        if (this.activeSessions.get(sessionId) === input.workspace) {
+          this.activeSessions.delete(sessionId);
+        }
+      }
     } finally {
       release();
     }
+  }
+
+  /**
+   * Send out-of-band native control input (for example `/goal pause`) to a running session.
+   * No-op when no real chat turn is active for the session (for example in mocked tests).
+   */
+  async controlSession(input: AiControlInput): Promise<{ reply: string; finishReason: string | null } | undefined> {
+    if (!this.activeSessions.has(input.sessionId)) return undefined;
+    const harness = this.ensureHarness(input.workspace ?? this.activeSessions.get(input.sessionId));
+    const result = await harness.run(input.message, {
+      sessionId: input.sessionId,
+      timeZone: 'Asia/Shanghai',
+    });
+    return { reply: result.finalResponse, finishReason: result.finishReason };
   }
 
   settings() {

@@ -395,8 +395,19 @@ const inspectDateFilter = (policy: Element): { info: DateFilterInspection; refs:
         return { info, refs };
       }
     }
+    const officialRuleEls = childElements(container).filter((c) => {
+      const name = localName(c).toLowerCase();
+      return ['filters', 'filterrule', 'rule'].includes(name) &&
+        Boolean(findChild(c, 'filter')) && Boolean(findChild(c, 'quality')) && Boolean(findChild(c, 'value'));
+    });
     const filtersEls = childElements(container).filter(isFilterElement);
-    const filters = filtersEls.map(extractFilter);
+    const filters: DateFilterRule[] = officialRuleEls.length
+      ? officialRuleEls.map((el) => ({
+          attribute: textOf(findChild(el, 'filter')),
+          operator: textOf(findChild(el, 'quality')),
+          value: textOf(findChild(el, 'value'))
+        }))
+      : filtersEls.map(extractFilter);
     let start: string | null = null;
     let end: string | null = null;
     for (const rule of filters) {
@@ -405,10 +416,11 @@ const inspectDateFilter = (policy: Element): { info: DateFilterInspection; refs:
       if (isStartKey(op) || op.includes('greater') || op.includes('after') || op.includes('>')) start = rule.value;
       if (isEndKey(op) || op.includes('less') || op.includes('before') || op.includes('<')) end = rule.value;
     }
-    const matchNode = findChild(container, 'Match') || findChild(container, 'match') || findChild(container, 'MatchType');
+    const matchNode = findChild(container, 'Match') || findChild(container, 'match') || findChild(container, 'MatchType') ||
+      findChild(container, 'joinOperator') || findChild(container, 'JoinOperator');
     if (!start && !end) {
-      const directStart = childElements(container).find((c) => isStartKey(localName(c)) && /date|start|from|begin/i.test(localName(c)));
-      const directEnd = childElements(container).find((c) => isEndKey(localName(c)) && /date|end|to|finish/i.test(localName(c)));
+      const directStart = childElements(container).find((c) => /^(start|begin|from|after|min)/i.test(localName(c)));
+      const directEnd = childElements(container).find((c) => /^(end|finish|to|before|max)/i.test(localName(c)));
       if (directStart || directEnd) {
         refs.startChild = directStart ?? undefined;
         refs.endChild = directEnd ?? undefined;

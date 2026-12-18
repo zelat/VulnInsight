@@ -303,6 +303,40 @@ export interface ProjectSessionDto {
   createdAt: string;
   updatedAt: string;
   messageCount: number;
+  versionId?: string;
+  kind?: 'chat' | 'workflow';
+}
+
+export type VersionWorkflowStatus = 'idle' | 'running' | 'paused' | 'completed' | 'failed';
+
+export interface VersionWorkflowRunDto {
+  projectId: string;
+  versionId: string;
+  status: VersionWorkflowStatus;
+  sessionId?: string;
+  title?: string;
+  message: string;
+  error: string;
+  revision: number;
+  startedAt?: string;
+  pausedAt?: string;
+  completedAt?: string;
+  updatedAt: string;
+}
+
+export interface VersionWorkflowRow {
+  project_id: string;
+  version_id: string;
+  user_id: number;
+  session_id: string;
+  status: VersionWorkflowStatus;
+  message: string;
+  error: string;
+  revision: number;
+  started_at: string;
+  paused_at: string;
+  completed_at: string;
+  updated_at: string;
 }
 
 export interface SessionMessageDto {
@@ -311,6 +345,22 @@ export interface SessionMessageDto {
   role: 'user' | 'assistant';
   content: string;
   createdAt: string;
+}
+
+export type ReportPhase = 'baseline' | 'first' | 'second' | 'other';
+
+export interface VersionSummaryReportDto {
+  file: ArtifactFileDto;
+  phase: ReportPhase;
+  scan?: ScanRecordDto;
+}
+
+export interface VersionSummaryDto {
+  versionId: string;
+  pipelineStage: PipelineStage;
+  workflowMessage?: string;
+  reports: VersionSummaryReportDto[];
+  patches: ArtifactFileDto[];
 }
 
 export interface ProjectDetailDto {
@@ -324,8 +374,10 @@ export interface ProjectDetailDto {
     patches: ArtifactFileDto[];
   };
   patchLinks: PatchLinkDto[];
+  versionSummaries?: VersionSummaryDto[];
   versions: ProjectVersionDto[];
   sessions: ProjectSessionDto[];
+  workflow?: VersionWorkflowRunDto;
   connectorJobs?: ConnectorJobDto[];
 }
 

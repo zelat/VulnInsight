@@ -14,6 +14,8 @@ import type {
   ScanRecordRow,
   SessionMessageDto,
   UserRow,
+  VersionWorkflowRow,
+  VersionWorkflowRunDto,
 } from './types.js';
 
 const PROJECT_COLUMNS: Array<[string, string]> = [
@@ -178,9 +180,26 @@ export class Store {
         user_id INTEGER NOT NULL,
         title TEXT NOT NULL DEFAULT '新对话',
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        version_id TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'chat'
       );
       CREATE INDEX IF NOT EXISTS idx_project_sessions_project ON project_sessions(project_id);
+      CREATE TABLE IF NOT EXISTS version_workflows (
+        project_id TEXT NOT NULL,
+        version_id TEXT NOT NULL,
+        user_id INTEGER NOT NULL,
+        session_id TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'idle',
+        message TEXT NOT NULL DEFAULT '',
+        error TEXT NOT NULL DEFAULT '',
+        revision INTEGER NOT NULL DEFAULT 0,
+        started_at TEXT NOT NULL DEFAULT '',
+        paused_at TEXT NOT NULL DEFAULT '',
+        completed_at TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (project_id, version_id)
+      );
       CREATE TABLE IF NOT EXISTS session_messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         session_id TEXT NOT NULL,
@@ -256,6 +275,18 @@ export class Store {
       CREATE INDEX IF NOT EXISTS idx_connector_jobs_project ON connector_jobs(project_id);
       CREATE INDEX IF NOT EXISTS idx_connector_jobs_status ON connector_jobs(status);
     `);
+
+    const sessionColumns = new Set(
+      (this.db.prepare('PRAGMA table_info(project_sessions)').all() as Array<{ name: string }>).map(
+        (row) => row.name,
+      ),
+    );
+    if (!sessionColumns.has('version_id')) {
+      this.db.exec("ALTER TABLE project_sessions ADD COLUMN version_id TEXT NOT NULL DEFAULT ''");
+    }
+    if (!sessionColumns.has('kind')) {
+      this.db.exec("ALTER TABLE project_sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'");
+    }
 
     this.migrateProductVersions();
 
@@ -547,6 +578,7 @@ export class Store {
       if (!exists) return;
       this.db.prepare('DELETE FROM session_messages WHERE session_id IN (SELECT id FROM project_sessions WHERE project_id = ?)').run(id);
       this.db.prepare('DELETE FROM project_sessions WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM version_workflows WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM scan_records WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM project_versions WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM patch_links WHERE project_id = ?').run(id);
@@ -604,6 +636,12 @@ export class Store {
 
   deleteProductVersion(projectId: string, versionId: string, now: string) {
     this.db.prepare('DELETE FROM product_versions WHERE project_id=? AND id=?').run(projectId, versionId);
+    this.db.prepare('DELETE FROM version_workflows WHERE project_id=? AND version_id=?').run(projectId, versionId);
+    this.db.prepare(`DELETE FROM session_messages WHERE session_id IN (
+      SELECT id FROM project_sessions WHERE project_id=? AND version_id=? AND kind='workflow'
+    )`).run(projectId, versionId);
+    this.db.prepare("DELETE FROM project_sessions WHERE project_id=? AND version_id=? AND kind='workflow'")
+      .run(projectId, versionId);
     this.refreshLatestVersion(projectId, now);
   }
 
@@ -691,6 +729,8 @@ export class Store {
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
       messageCount: Number(row.message_count ?? 0),
+      ...(row.version_id ? { versionId: String(row.version_id) } : {}),
+      ...(row.kind === 'workflow' ? { kind: 'workflow' as const } : {}),
     }));
   }
 
@@ -709,16 +749,26 @@ export class Store {
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
       messageCount: Number(row.message_count ?? 0),
+      ...(row.version_id ? { versionId: String(row.version_id) } : {}),
+      ...(row.kind === 'workflow' ? { kind: 'workflow' as const } : {}),
       userId: Number(row.user_id),
     };
   }
 
-  createSession(id: string, projectId: string, userId: number, title: string, at: string): ProjectSessionDto {
+  createSession(
+    id: string,
+    projectId: string,
+    userId: number,
+    title: string,
+    at: string,
+    options: { versionId?: string; kind?: 'chat' | 'workflow' } = {},
+  ): ProjectSessionDto {
     this.db
       .prepare(
-        'INSERT INTO project_sessions (id, project_id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        `INSERT INTO project_sessions (id, project_id, user_id, title, created_at, updated_at, version_id, kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, projectId, userId, title, at, at);
+      .run(id, projectId, userId, title, at, at, options.versionId ?? '', options.kind ?? 'chat');
     return {
       id,
       projectId,
@@ -726,6 +776,8 @@ export class Store {
       createdAt: at,
       updatedAt: at,
       messageCount: 0,
+      ...(options.versionId ? { versionId: options.versionId } : {}),
+      ...(options.kind === 'workflow' ? { kind: 'workflow' as const } : {}),
     };
   }
 
@@ -763,6 +815,127 @@ export class Store {
       content: String(row.content),
       createdAt: String(row.created_at),
     }));
+  }
+
+  updateMessageContent(id: number, content: string): void {
+    this.db.prepare('UPDATE session_messages SET content = ? WHERE id = ?').run(content, id);
+  }
+
+  // ---- version workflow runs ----
+
+  getWorkflowRow(projectId: string, versionId: string): VersionWorkflowRow | undefined {
+    return this.db
+      .prepare('SELECT * FROM version_workflows WHERE project_id = ? AND version_id = ?')
+      .get(projectId, versionId) as unknown as VersionWorkflowRow | undefined;
+  }
+
+  getWorkflow(projectId: string, versionId: string): VersionWorkflowRunDto {
+    const row = this.getWorkflowRow(projectId, versionId);
+    if (!row) {
+      return {
+        projectId, versionId, status: 'idle', message: '尚未启动', error: '', revision: 0, updatedAt: '',
+      };
+    }
+    return this.workflowDto(row);
+  }
+
+  private workflowDto(row: VersionWorkflowRow): VersionWorkflowRunDto {
+    return {
+      projectId: row.project_id,
+      versionId: row.version_id,
+      status: row.status,
+      ...(row.session_id ? { sessionId: row.session_id } : {}),
+      ...(row.session_id ? { title: this.findSession(row.session_id)?.title } : {}),
+      message: row.message,
+      error: row.error,
+      revision: Number(row.revision),
+      ...(row.started_at ? { startedAt: row.started_at } : {}),
+      ...(row.paused_at ? { pausedAt: row.paused_at } : {}),
+      ...(row.completed_at ? { completedAt: row.completed_at } : {}),
+      updatedAt: row.updated_at,
+    };
+  }
+
+  startWorkflow(input: {
+    projectId: string;
+    versionId: string;
+    userId: number;
+    at: string;
+    message: string;
+  }): { started: boolean; workflow: VersionWorkflowRunDto } {
+    let started = false;
+    this.transaction(() => {
+      const existing = this.getWorkflowRow(input.projectId, input.versionId);
+      if (existing && (existing.status === 'running' || existing.status === 'paused')) {
+        return;
+      }
+      const revision = existing ? Number(existing.revision) + 1 : 1;
+      this.db.prepare(`
+        INSERT INTO version_workflows
+          (project_id, version_id, user_id, session_id, status, message, error, revision,
+           started_at, paused_at, completed_at, updated_at)
+        VALUES (?, ?, ?, '', 'running', ?, '', ?, ?, '', '', ?)
+        ON CONFLICT(project_id, version_id) DO UPDATE SET
+          user_id=excluded.user_id, session_id='', status='running',
+          message=excluded.message, error='', revision=excluded.revision,
+          started_at=excluded.started_at, paused_at='', completed_at='', updated_at=excluded.updated_at
+      `).run(input.projectId, input.versionId, input.userId, input.message, revision,
+        input.at, input.at);
+      started = true;
+    });
+    return { started, workflow: this.getWorkflow(input.projectId, input.versionId) };
+  }
+
+  pauseWorkflow(projectId: string, versionId: string, at: string, message: string): VersionWorkflowRunDto | undefined {
+    const result = this.db.prepare(`
+      UPDATE version_workflows
+      SET status='paused', paused_at=?, message=?, updated_at=?, revision=revision+1
+      WHERE project_id=? AND version_id=? AND status='running'
+    `).run(at, message, at, projectId, versionId);
+    return Number(result.changes) > 0 ? this.getWorkflow(projectId, versionId) : undefined;
+  }
+
+  resumeWorkflow(projectId: string, versionId: string, at: string, message: string): VersionWorkflowRunDto | undefined {
+    const result = this.db.prepare(`
+      UPDATE version_workflows
+      SET status='running', paused_at='', error='', message=?, updated_at=?, revision=revision+1
+      WHERE project_id=? AND version_id=? AND status='paused'
+    `).run(message, at, projectId, versionId);
+    return Number(result.changes) > 0 ? this.getWorkflow(projectId, versionId) : undefined;
+  }
+
+  setWorkflowMessage(projectId: string, versionId: string, message: string, at: string): VersionWorkflowRunDto | undefined {
+    const result = this.db.prepare(`
+      UPDATE version_workflows
+      SET message=?, updated_at=?, revision=revision+1
+      WHERE project_id=? AND version_id=? AND status='running'
+    `).run(message, at, projectId, versionId);
+    return Number(result.changes) > 0 ? this.getWorkflow(projectId, versionId) : undefined;
+  }
+
+  finishWorkflow(
+    projectId: string,
+    versionId: string,
+    status: 'completed' | 'failed',
+    message: string,
+    error: string,
+    at: string,
+  ): VersionWorkflowRunDto | undefined {
+    const result = this.db.prepare(`
+      UPDATE version_workflows
+      SET status=?, message=?, error=?, completed_at=?, updated_at=?, revision=revision+1
+      WHERE project_id=? AND version_id=? AND status='running'
+    `).run(status, message, error, at, at, projectId, versionId);
+    return Number(result.changes) > 0 ? this.getWorkflow(projectId, versionId) : undefined;
+  }
+
+  markInterruptedWorkflows(at: string, message: string): number {
+    const result = this.db.prepare(`
+      UPDATE version_workflows
+      SET status='paused', paused_at=?, message=?, updated_at=?, revision=revision+1
+      WHERE status='running'
+    `).run(at, message, at);
+    return Number(result.changes);
   }
 
   // ---- scans ----

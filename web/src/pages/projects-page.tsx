@@ -63,7 +63,6 @@ export function ProjectsPage({ user }: ProjectsPageProps) {
         ...(project.versionNumbers ?? [project.version]),
         project.team,
         project.owner,
-        project.blockerReason,
         project.description,
       ]
         .join(' ')
@@ -124,7 +123,7 @@ export function ProjectsPage({ user }: ProjectsPageProps) {
           <Input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索项目名称、产品、团队、负责人…"
+            placeholder="搜索项目名称、产品、产品负责人、运维负责人…"
             className="pl-9"
             aria-label="搜索项目"
           />
@@ -207,7 +206,7 @@ export function ProjectsPage({ user }: ProjectsPageProps) {
                   项目
                 </th>
                 <th scope="col" className="px-4 py-2.5 text-left font-medium">
-                  负责团队 / 负责人
+                  产品负责人 / 运维负责人
                 </th>
                 <th scope="col" className="px-4 py-2.5 text-left font-medium">
                   计划完成

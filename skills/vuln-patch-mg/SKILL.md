@@ -13,12 +13,12 @@ description: 管理 VulnInsight 当前版本测试环境的 Nessus 漏洞扫描�
 
 初扫 baseline、首次复扫 first 和恢复重装后的复扫 second 都使用 nessus-mcp。调用指令如下。
 
-> 使用nessus对测试环境进行漏洞扫描，使用policy_id=4这个nessus策略，漏洞发布日期和修改日期需调整为当日。
+> 使用nessus对测试环境进行漏洞扫描，使用policy_id=4这个nessus策略，漏洞发布日期将已有日期上限刷新为当天。
 
-1. 复用已有 scanId 继续查询。每次新扫描前使用 list_policies 核对策略 4 和其适用范围，调用 refresh_patch_policy_dates。保留两个原起始日期和原匹配关系，两个上限都含本次扫描当天（Asia/Shanghai）。严格小于时使用次日。必须回读 verified=true。策略不可编辑、模拟模式、回读失败或日期跨天时，停止并说明原因。只修改本地文件无法确认远端生效。
-2. 用 start_scan(target=测试IP, policy_id=4) 启动一次，立即执行 `started 扫描ID`。轮询 get_scan_status，断线先查 list_scans。仅在明确失败或取消后执行 `failed 扫描ID` 再重试。每次使用独立 ID。
+1. 复用已有 scanId 继续查询。每次新扫描前使用 list_policies 核对策略 4 和其适用范围，调用 refresh_patch_policy_dates。保留原有起始日期、匹配关系和其他过滤条件，将已有的漏洞发布日期上限调整为包含本次扫描当天（Asia/Shanghai）；严格小于时使用当日。必须回读 verified=true。策略不可编辑、模拟模式、缺少可识别的截止条件、回读失败或日期跨天时，停止并说明原因。只修改本地文件无法确认远端生效。
+2. 用 start_scan(target=测试IP, policy_id=4) 启动一次，立即执行 `started 扫描ID`。启动后不要高频连续查询，改为固定间隔定时查询 get_scan_status：每 10 分钟（600000ms）检查一次。查询返回 completed、failed 或 cancelled（取消）终态时立即停止轮询；completed 才进入下一步，明确 failed 或 cancelled 后执行 `failed 扫描ID` 再重试。每次使用独立 ID；断线或查询异常时先查 list_scans 恢复绑定，仍按 10 分钟周期继续，不缩短间隔。
 3. completed 后调用 get_scan_results(scan_id=扫描ID, include_evidence=true)。将两个工具的原始 structuredContent 分别放入 JSON 的 policy 和 result 字段，私密保存到版本目录中 reports 和 patches 以外的位置。若 hosts 未给出认证状态，可在 credentialEvidence 放入来自该运行插件 19506 的 Credentialed checks 行。核对目标、身份认证、结果完整性及漏项。缺项须核实后重查，不能手工补零。
-4. 按当前步骤执行 `baseline 结果JSON路径`、`first 结果JSON路径` 或 `second 结果JSON路径`。脚本按 assets/漏洞扫描分析报告.html 生成每轮独立的 HTML，输出到 reportsDir。核对版本管理 → 扫描与交付中的日期、工具、可打开的报告及等级统计。汇总各轮新增、消失、残留和未验证项，按插件 ID 和可用路径匹配。状态未通过时按 next 重新扫描或制包。
+4. 按当前步骤执行 `baseline 结果JSON路径`、`first 结果JSON路径` 或 `second 结果JSON路径`。脚本仅在扫描 status=completed、原始结果完整并持久化后，按 assets/漏洞扫描分析报告.html 生成每轮独立的 HTML，输出到 reportsDir；初扫成功后 next 为 report，流程进入漏洞分析报告阶段，核对版本管理 → 扫描与交付中的日期、工具、可打开的报告及等级统计后执行 `report` 进入制包。汇总各轮新增、消失、残留和未验证项，按插件 ID 和可用路径匹配。状态未通过时按 next 重新扫描或制包。
 
 ## 制作离线包
 

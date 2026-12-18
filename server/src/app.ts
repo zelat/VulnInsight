@@ -34,7 +34,8 @@ import {
   toPublicProject,
   toUtcDate,
 } from './metrics.js';
-import { patchWorkflow, verifyRelease } from './patch-workflow.js';
+import { patchWorkflow, verifyRelease, workflowReportNames } from './patch-workflow.js';
+import { WorkflowError, WorkflowService } from './workflow-service.js';
 import { buildProjectContext } from './project-context.js';
 import { projectVersions, resolveVersion, writeProductVersion } from './product-versions.js';
 import { seedInitialAdmin } from './seed.js';
@@ -54,6 +55,8 @@ import {
   type PipelineStage,
   type ProjectDetailDto,
   type ProjectRow,
+  type ReportPhase,
+  type VersionSummaryDto,
   type SeverityCounts,
   type UserDto,
 } from './types.js';
@@ -147,6 +150,19 @@ function ownerProjectDto(row: ProjectRow, today: string): OwnerProjectDto {
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
+}
+
+function isValidSessionId(value: string): boolean {
+  return value.length >= 1 && value.length <= 128 && !/[\\/\x00-\x1f\x7f]/.test(value);
+}
+
+function versionSessionId(store: Store, versionNumber: string): string {
+  const base = versionNumber.trim().replace(/[\\/\x00-\x1f\x7f]/g, '-').slice(0, 100) || 'version';
+  let candidate = base;
+  for (let suffix = 2; store.findSession(candidate); suffix += 1) {
+    candidate = `${base}-${suffix}`;
+  }
+  return candidate;
 }
 
 function readProjectFields(
@@ -326,6 +342,8 @@ export function createApp(options: AppOptions = {}): AppContext {
     console.warn('[connectors]', warning);
   }
   store.markInterruptedConnectorJobs(nowFn().toISOString(), '服务重启，任务已中断');
+  const workflowService = new WorkflowService({ store, workspaceRoot, ai, now: nowFn });
+  workflowService.markInterrupted();
   const app = express();
 
   app.disable('x-powered-by');
@@ -511,15 +529,51 @@ export function createApp(options: AppOptions = {}): AppContext {
   const versionFor = (row: ProjectRow, requested: unknown) =>
     resolveVersion(projectVersions(store, workspaceRoot, row), requested)!;
 
+  const reportPhase = (
+    name: string,
+    workflowNames: Partial<Record<'baseline' | 'first' | 'second', string>>,
+  ): ReportPhase => {
+    if (workflowNames.baseline === name) return 'baseline';
+    if (workflowNames.first === name) return 'first';
+    if (workflowNames.second === name) return 'second';
+    if (/恢复重装后复扫|二次复扫|second/i.test(name)) return 'second';
+    if (/首次复扫|first/i.test(name)) return 'first';
+    if (/初扫|baseline/i.test(name)) return 'baseline';
+    return 'other';
+  };
+
   const buildDetail = (row: ProjectRow, now: Date, requested: unknown): ProjectDetailDto => {
     const productVersions = projectVersions(store, workspaceRoot, row);
     const selectedVersionId = resolveVersion(productVersions, requested, false);
-    const flow = selectedVersionId ? patchWorkflow(workspaceRoot, row, selectedVersionId) : undefined;
+    const scans = selectedVersionId ? syncScanRecords(store, workspaceRoot, row, now, selectedVersionId) : [];
+    const flow = selectedVersionId ? patchWorkflow(workspaceRoot, row, selectedVersionId, scans) : undefined;
     const selected = productVersions.find(version => version.id === selectedVersionId);
     if (flow && selected && selected.pipelineStage !== 'release') selected.pipelineStage = flow.stage;
-    const scans = selectedVersionId ? syncScanRecords(store, workspaceRoot, row, now, selectedVersionId) : [];
     const artifacts = selectedVersionId
       ? listArtifacts(workspaceRoot, row.id, selectedVersionId) : { reports: [], patches: [] };
+    const versionSummaries: VersionSummaryDto[] = productVersions.map((version) => {
+      const isSelected = version.id === selectedVersionId;
+      const versionScans = isSelected ? scans : syncScanRecords(store, workspaceRoot, row, now, version.id);
+      const versionFlow = isSelected ? flow : patchWorkflow(workspaceRoot, row, version.id, versionScans);
+      if (!isSelected && versionFlow && version.pipelineStage !== 'release') version.pipelineStage = versionFlow.stage;
+      const versionArtifacts = isSelected ? artifacts : listArtifacts(workspaceRoot, row.id, version.id);
+      const workflowNames = workflowReportNames(workspaceRoot, row, version.id);
+      const scanByFile = new Map(versionScans.map(scan => [scan.fileName, scan]));
+      const linkedPatches = new Set(store.listPatchLinks(row.id, version.id).map(link => link.patchFile));
+      return {
+        versionId: version.id,
+        pipelineStage: version.pipelineStage,
+        workflowMessage: versionFlow?.message,
+        reports: versionArtifacts.reports.map(file => ({
+          file,
+          phase: reportPhase(file.name, workflowNames),
+          scan: scanByFile.get(file.name),
+        })),
+        patches: [...versionArtifacts.patches].sort((a, b) =>
+          Number(linkedPatches.has(b.name)) - Number(linkedPatches.has(a.name)) ||
+          b.updatedAt.localeCompare(a.updatedAt) || a.name.localeCompare(b.name)),
+      };
+    });
     return {
       project: ownerProjectDto(row, toUtcDate(now)),
       productVersions,
@@ -528,8 +582,10 @@ export function createApp(options: AppOptions = {}): AppContext {
       scans,
       artifacts,
       patchLinks: selectedVersionId ? store.listPatchLinks(row.id, selectedVersionId) : [],
+      versionSummaries,
       versions: store.listVersions(row.id),
       sessions: store.listSessions(row.id),
+      ...(selectedVersionId ? { workflow: workflowService.state(row.id, selectedVersionId) } : {}),
       connectorJobs: store.listConnectorJobsByProject(row.id).map(jobDto),
     };
   };
@@ -1258,6 +1314,8 @@ export function createApp(options: AppOptions = {}): AppContext {
         createdAt: session.createdAt,
         updatedAt: session.updatedAt,
         messageCount: session.messageCount,
+        ...(session.versionId ? { versionId: session.versionId } : {}),
+        ...(session.kind ? { kind: session.kind } : {}),
       },
       messages: store.listMessages(sessionId),
     });
@@ -1691,7 +1749,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       return;
     }
     const rawSessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
-    if (rawSessionId && !/^[A-Za-z0-9_-]{1,128}$/.test(rawSessionId)) {
+    if (rawSessionId && !isValidSessionId(rawSessionId)) {
       res.status(400).json({ error: 'sessionId 格式无效' });
       return;
     }
@@ -1769,6 +1827,88 @@ export function createApp(options: AppOptions = {}): AppContext {
     res.json({ versionId: selected });
   });
 
+  const workflowError = (res: Response, error: unknown) => {
+    if (error instanceof WorkflowError) {
+      res.status(error.status).json({ error: error.message, ...error.extra });
+      return;
+    }
+    if (error instanceof WorkspaceError) {
+      res.status(error.status).json({ error: error.message });
+      return;
+    }
+    res.status(500).json({ error: `漏洞处理流程操作失败：${errorMessage(error)}` });
+  };
+
+  const workflowScope = (req: Request, res: Response) => {
+    const auth = res.locals.auth as AuthInfo;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const query = req.query as Record<string, unknown>;
+    const rawProjectId = body.projectId ?? query.projectId ?? body.id ?? query.id;
+    const rawVersionId = body.versionId ?? query.versionId;
+    const projectId = typeof rawProjectId === 'string' ? rawProjectId.trim() : '';
+    if (!projectId) {
+      res.status(400).json({ error: '缺少项目 id' });
+      return null;
+    }
+    const project = store.findProjectByUser(projectId, auth.user.id);
+    if (!project) {
+      res.status(404).json({ error: '项目不存在' });
+      return null;
+    }
+    const versions = projectVersions(store, workspaceRoot, project);
+    const versionId = resolveVersion(versions, typeof rawVersionId === 'string' && rawVersionId.trim() || undefined, false);
+    if (!versionId) {
+      res.status(400).json({ error: '请先新建项目版本' });
+      return null;
+    }
+    const version = versions.find(item => item.id === versionId)!;
+    return { project, version, userId: auth.user.id };
+  };
+
+  app.get('/api/user/projects/workflow/status', requireAuth, (req, res) => {
+    try {
+      const scope = workflowScope(req, res);
+      if (!scope) return;
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ workflow: workflowService.state(scope.project.id, scope.version.id) });
+    } catch (error) {
+      workflowError(res, error);
+    }
+  });
+
+  app.post('/api/user/projects/workflow/start', requireAuth, async (req, res) => {
+    try {
+      const scope = workflowScope(req, res);
+      if (!scope) return;
+      const result = await workflowService.start(scope.project, scope.version, scope.userId);
+      res.json(result);
+    } catch (error) {
+      workflowError(res, error);
+    }
+  });
+
+  app.post('/api/user/projects/workflow/pause', requireAuth, async (req, res) => {
+    try {
+      const scope = workflowScope(req, res);
+      if (!scope) return;
+      const workflow = await workflowService.pause(scope.project.id, scope.version.id);
+      res.json({ workflow });
+    } catch (error) {
+      workflowError(res, error);
+    }
+  });
+
+  app.post('/api/user/projects/workflow/resume', requireAuth, async (req, res) => {
+    try {
+      const scope = workflowScope(req, res);
+      if (!scope) return;
+      const workflow = await workflowService.resume(scope.project.id, scope.version.id);
+      res.json({ workflow });
+    } catch (error) {
+      workflowError(res, error);
+    }
+  });
+
   app.post('/api/user/ai/chat', requireAuth, async (req, res) => {
     const auth = res.locals.auth as AuthInfo;
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -1778,21 +1918,21 @@ export function createApp(options: AppOptions = {}): AppContext {
         : typeof body.id === 'string'
           ? body.id.trim()
           : '';
-    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    const message = typeof body.message === 'string' ? body.message : '';
     const rawSessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
     if (!projectId) {
       res.status(400).json({ error: '缺少项目 id' });
       return;
     }
-    if (!message) {
+    if (!message.trim()) {
       res.status(400).json({ error: '消息不能为空' });
       return;
     }
-    if (message.length > 8000) {
-      res.status(400).json({ error: '消息过长（最多 8000 字符）' });
+    if (message.length > 200000) {
+      res.status(400).json({ error: '消息过长（最多 200000 字符）' });
       return;
     }
-    if (rawSessionId && !/^[A-Za-z0-9_-]{1,128}$/.test(rawSessionId)) {
+    if (rawSessionId && !isValidSessionId(rawSessionId)) {
       res.status(400).json({ error: 'sessionId 格式无效' });
       return;
     }
@@ -1815,15 +1955,26 @@ export function createApp(options: AppOptions = {}): AppContext {
       });
       return;
     }
-    const selected = resolveVersion(projectVersions(store, workspaceRoot, project), body.versionId, false);
+    const versions = projectVersions(store, workspaceRoot, project);
+    const selected = resolveVersion(versions, body.versionId, false);
+    const selectedVersion = selected ? versions.find(version => version.id === selected) : undefined;
     const startedAt = nowFn();
     if (!session && selected) syncScanRecords(store, workspaceRoot, project, startedAt, selected);
     const context = buildProjectContext(store, workspaceRoot, project, selected ?? undefined, startedAt);
     const startedIso = startedAt.toISOString();
     if (!session) {
-      const newId = `proj-${randomUUID().replaceAll('-', '')}`;
+      const newId = selectedVersion
+        ? versionSessionId(store, selectedVersion.number)
+        : `proj-${randomUUID().replaceAll('-', '')}`;
       const title = message.replace(/\s+/g, ' ').trim().slice(0, 30) || '新对话';
-      const created = store.createSession(newId, project.id, auth.user.id, title, startedIso);
+      const created = store.createSession(
+        newId,
+        project.id,
+        auth.user.id,
+        title,
+        startedIso,
+        selected ? { versionId: selected } : {},
+      );
       session = { ...created, userId: auth.user.id };
     }
     const sessionId = session.id;

@@ -52,7 +52,12 @@ test('DSH keeps same-name projects separate and preserves unrelated workspaces',
 test('DSH sidebar entries open the matching project panels without forwarding host URL parameters', () => {
   const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8');
   const slots = [];
+  const selectedPanels = [];
   const context = {
+    layout: {
+      panelInfo: { getSnapshot: () => ({ activePanelId: null }) },
+      selectPanel: id => selectedPanels.push(id),
+    },
     slots: {
       inject: (_, register) => register(),
       register: (options, view) => slots.push({ ...options, view }),
@@ -70,11 +75,15 @@ test('DSH sidebar entries open the matching project panels without forwarding ho
     } } },
   });
   assert.equal(slots.find(slot => slot.name === 'sidebar.brand.name').view().text, 'VulnInsight');
+  assert.deepEqual(selectedPanels, ['vulnsight-admin']);
+  const newSessionAction = slots.find(slot => slot.name === 'sidebar.session.action');
+  assert.equal(newSessionAction.id, 'vulnsight-hide-new-session');
+  assert.equal(newSessionAction.view(), null);
   const workspaces = slots.find(slot => slot.name === 'sidebar.workspaces');
   assert.ok(workspaces.priority < 0);
   assert.equal(workspaces.view(), null);
   const links = slots.filter(slot => slot.name === 'sidebar.panellist');
-  assert.deepEqual(links.map(link => link.label), ['项目管理', '项目监控看板']);
+  assert.deepEqual(links.map(link => link.label), ['Dashboard', '项目管理']);
   for (const [i, link] of links.entries()) {
     const panel = slots.find(slot => slot.name === 'main' && slot.key === link.id);
     const root = panel.view({ useTheme: select => select({ active: { colorScheme: 'dark' } }) });
@@ -82,7 +91,7 @@ test('DSH sidebar entries open the matching project panels without forwarding ho
     assert.equal(frame.tag, 'iframe');
     assert.equal(chat, null);
     assert.equal(frame.title, link.label);
-    assert.equal(frame.src, 'http://127.0.0.1:5173/?shell=dsh&hostPort=3080&projectChat=native#/' + ['projects', 'admin'][i]);
+    assert.equal(frame.src, 'http://127.0.0.1:5173/?shell=dsh&hostPort=3080&projectChat=native#/' + ['admin', 'projects'][i]);
     assert.equal(frame.style.colorScheme, 'dark');
     assert.equal(frame.referrerPolicy, 'no-referrer');
     const slot = link.id + '.conversation';

@@ -14,14 +14,16 @@ import {
 } from 'lucide-react';
 import {
   ApiError,
-  deleteArtifact,
   deleteProductVersion,
   fetchArtifactBlob,
   fetchProjectDetail,
   fetchProjectSessions,
+  fetchVersionWorkflowStatus,
+  pauseVersionWorkflow,
   releaseProject,
-  removePatchLink,
+  resumeVersionWorkflow,
   selectProjectAiVersion,
+  startVersionWorkflow,
   updateProductVersionStage,
 } from '../lib/api';
 import {
@@ -33,18 +35,26 @@ import type {
   ProjectDetailDto,
   PipelineStage,
   ProductVersionDto,
+  VersionWorkflowStatus,
 } from '../lib/types';
 import { cn } from '../lib/utils';
 import { navigate } from '../hooks/useHashRoute';
+
+export const WORKFLOW_STATUS_POLL_INTERVAL_MS = 10 * 60 * 1000;
+const STOP_POLLING_WORKFLOW_STATUSES = new Set<string>(['completed', 'failed', 'cancelled', 'canceled']);
 import { Button } from '../components/ui/button';
 import { StatusBadge } from '../components/ui/badge';
 import { Dialog } from '../components/ui/dialog';
 import { Select, Textarea } from '../components/ui/input';
 import { ProjectFormDialog } from '../components/projects/project-form-dialog';
-import { ProductVersionDialog, ProductVersions, VersionWorkflow } from '../components/projects/product-versions';
+import {
+  ProductVersionDialog,
+  VersionWorkflow,
+  type VersionWorkflowAction,
+} from '../components/projects/product-versions';
 import { ProjectOverview } from '../components/projects/project-overview';
 import { ProjectAiPanel } from '../components/projects/project-ai-panel';
-import { DeliveryList } from '../components/projects/delivery-list';
+import { VersionManagementList } from '../components/projects/version-management-list';
 
 interface ProjectDetailPageProps {
   projectId: string;
@@ -80,6 +90,14 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
   const [preview, setPreview] = useState<{ name: string; html: string } | null>(null);
   const [releaseOpen, setReleaseOpen] = useState(false);
   const [releaseBusy, setReleaseBusy] = useState(false);
+  const [workflowAction, setWorkflowAction] = useState<VersionWorkflowAction | null>(null);
+  const [standalonePrompt, setStandalonePrompt] = useState<{ id: string; prompt: string } | null>(null);
+  const [nativePromptRequest, setNativePromptRequest] = useState<{
+    id: string;
+    prompt: string;
+    purpose: 'start' | 'pause' | 'resume';
+  } | null>(null);
+  const aiPanelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setNotice(null);
   }, [projectId]);
@@ -130,7 +148,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
   const project = detail?.project;
   const versionId = detail?.selectedVersionId ?? '';
   const selectedVersion = detail?.productVersions.find(v => v.id === versionId);
-  const versionBusy = refreshing || Boolean(stageBusy || releaseBusy || confirmBusy);
+  const versionBusy = refreshing || Boolean(stageBusy || releaseBusy || confirmBusy || workflowAction);
 
   useEffect(() => {
     if (section !== '版本列表' || loading || versionBusy || versionDialog || confirm || releaseOpen) return;
@@ -138,6 +156,192 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
     window.addEventListener('focus', refreshFiles);
     return () => window.removeEventListener('focus', refreshFiles);
   }, [section, loading, versionBusy, versionDialog, confirm, releaseOpen, load]);
+
+  useEffect(() => {
+    const workflowVersionId = detail?.selectedVersionId;
+    if (!workflowVersionId || detail?.workflow?.status !== 'running') return;
+    let cancelled = false;
+    let inFlight = false;
+    let timer: number | undefined;
+    let lastRevision = detail.workflow?.revision ?? 0;
+    let lastStatus: VersionWorkflowStatus = detail.workflow?.status ?? 'idle';
+    const stopPolling = () => {
+      if (timer === undefined) return;
+      window.clearInterval(timer);
+      timer = undefined;
+    };
+    const poll = async () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
+      try {
+        const next = await fetchVersionWorkflowStatus(projectId, workflowVersionId);
+        if (cancelled) return;
+        if (next.revision === lastRevision && next.status === lastStatus) return;
+        lastRevision = next.revision;
+        lastStatus = next.status;
+        setDetail(current => {
+          if (!current || current.selectedVersionId !== workflowVersionId) return current;
+          return { ...current, workflow: next };
+        });
+        if (STOP_POLLING_WORKFLOW_STATUSES.has(next.status) || next.status !== 'running') {
+          stopPolling();
+        }
+        if (next.status !== 'running') {
+          void load(true, workflowVersionId);
+        }
+      } catch {
+        // Keep the current state and retry on the next fixed interval.
+      } finally {
+        inFlight = false;
+      }
+    };
+    void poll();
+    timer = window.setInterval(() => void poll(), WORKFLOW_STATUS_POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      stopPolling();
+    };
+  }, [projectId, detail?.selectedVersionId, detail?.workflow?.status, load, reloadSessions]);
+
+  const handleWorkflowAction = async (action: VersionWorkflowAction) => {
+    if (!selectedVersion || workflowAction) return;
+    const targetVersionId = selectedVersion.id;
+    const versionNumber = selectedVersion.number;
+    const currentDetail = detail;
+    setWorkflowAction(action);
+    setNotice(null);
+    try {
+      if (action === 'start') {
+        const started = await startVersionWorkflow(projectId, targetVersionId);
+        setDetail(current => {
+          if (!current || current.selectedVersionId !== targetVersionId) return current;
+          return { ...current, workflow: started.workflow };
+        });
+        const prompt = started.prompt?.length
+          ? started.prompt
+          : currentDetail
+            ? buildFallbackWorkflowPrompt(currentDetail, selectedVersion)
+            : '';
+        if (!prompt) throw new Error('未生成漏洞处理流程上下文 prompt');
+        const requestId = crypto.randomUUID();
+        setSection('AI 协作');
+        if (nativeChat) {
+          setNativePromptRequest({ id: requestId, prompt, purpose: 'start' });
+        } else {
+          setStandalonePrompt({ id: requestId, prompt });
+        }
+        setNotice({
+          kind: 'success',
+          text: `已启动版本「${versionNumber}」的漏洞处理流程，正在将上下文 prompt 发送至 AI 协作原生对话框`,
+        });
+        return;
+      }
+      if (action === 'pause') {
+        const workflow = await pauseVersionWorkflow(projectId, targetVersionId);
+        setDetail(current => {
+          if (!current || current.selectedVersionId !== targetVersionId) return current;
+          return { ...current, workflow };
+        });
+        if (nativeChat) {
+          setNativePromptRequest({ id: crypto.randomUUID(), prompt: '/goal pause', purpose: 'pause' });
+        }
+        setNotice({ kind: 'success', text: `版本「${versionNumber}」的漏洞处理流程已暂停` });
+        return;
+      }
+      const workflow = await resumeVersionWorkflow(projectId, targetVersionId);
+      setDetail(current => {
+        if (!current || current.selectedVersionId !== targetVersionId) return current;
+        return { ...current, workflow };
+      });
+      if (nativeChat) {
+        setNativePromptRequest({ id: crypto.randomUUID(), prompt: '/goal resume', purpose: 'resume' });
+      }
+      setNotice({ kind: 'success', text: `版本「${versionNumber}」的漏洞处理流程已继续` });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof ApiError || err instanceof Error ? err.message : '漏洞处理流程操作失败，请稍后重试',
+      });
+    } finally {
+      setWorkflowAction(null);
+    }
+  };
+
+  const handleNativePromptResult = useCallback((result: { id: string; ok: boolean; error?: string }) => {
+    setNativePromptRequest(current => (current?.id === result.id ? null : current));
+    if (!result.ok) {
+      setNotice({
+        kind: 'error',
+        text: `向 AI 协作原生对话框发送内容失败：${result.error || '未知错误'}`,
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (nativeChat || !standalonePrompt || section !== 'AI 协作') return;
+    const container = aiPanelRef.current;
+    if (!container) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    let injected = false;
+    const started = Date.now();
+    const target = standalonePrompt;
+    const finish = (error?: string) => {
+      if (cancelled) return;
+      setStandalonePrompt(current => (current?.id === target.id ? null : current));
+      if (error) setNotice({ kind: 'error', text: error });
+    };
+    const attempt = () => {
+      if (cancelled) return;
+      const textarea = container.querySelector('textarea');
+      const sendButton = Array.from(container.querySelectorAll('button'))
+        .find(button => (button.textContent ?? '').replace(/\s+/g, '').includes('发送'));
+      if (!textarea) {
+        if (Date.now() - started > 10000) {
+          finish('未找到 AI 协作原生对话框输入框');
+          return;
+        }
+        timer = window.setTimeout(attempt, 50);
+        return;
+      }
+      if (textarea.disabled) {
+        if (/DSH 运行时尚未配置|无法获取 AI 状态/.test(container.textContent ?? '')) {
+          finish('AI 协作原生对话框当前不可用，请先完成 DSH 运行时配置');
+          return;
+        }
+        if (Date.now() - started > 10000) {
+          finish('AI 协作原生对话框不可用，无法发送上下文 prompt');
+          return;
+        }
+        timer = window.setTimeout(attempt, 50);
+        return;
+      }
+      if (!injected) {
+        injected = true;
+        const setter = typeof HTMLTextAreaElement !== 'undefined'
+          ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+          : undefined;
+        if (setter) setter.call(textarea, target.prompt);
+        else textarea.value = target.prompt;
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (!sendButton || sendButton.disabled) {
+        if (Date.now() - started > 10000) {
+          finish('AI 协作原生对话框发送按钮不可用，无法发送上下文 prompt');
+          return;
+        }
+        timer = window.setTimeout(attempt, 30);
+        return;
+      }
+      sendButton.click();
+      finish();
+    };
+    attempt();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [nativeChat, standalonePrompt, section]);
 
   const selectVersion = (id: string) => {
     setNotice(null);
@@ -171,13 +375,13 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
     }
   };
 
-  const openArtifact = async (kind: 'report' | 'patch', name: string) => {
+  const openArtifact = async (kind: 'report' | 'patch', name: string, targetVersionId = versionId) => {
     setNotice(null);
     try {
-      const { blob, contentType } = await fetchArtifactBlob(projectId, versionId, kind, name, true);
+      const { blob, contentType } = await fetchArtifactBlob(projectId, targetVersionId, kind, name, true);
       if (kind === 'report' && /\.html?$/i.test(name)) {
         const html = await blob.text();
-        if (selectedId.current === versionId) setPreview({ name, html });
+        setPreview({ name, html });
         return;
       }
       const typed = new Blob([blob], { type: contentType || blob.type });
@@ -192,10 +396,10 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
     }
   };
 
-  const downloadArtifact = async (kind: 'report' | 'patch', name: string) => {
+  const downloadArtifact = async (kind: 'report' | 'patch', name: string, targetVersionId = versionId) => {
     setNotice(null);
     try {
-      const { blob } = await fetchArtifactBlob(projectId, versionId, kind, name, false);
+      const { blob } = await fetchArtifactBlob(projectId, targetVersionId, kind, name, false);
       triggerBlobDownload(blob, name);
     } catch (err) {
       setNotice({
@@ -220,34 +424,6 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
     } finally {
       setConfirmBusy(false);
     }
-  };
-
-  const requestDeleteArtifact = (kind: 'report' | 'patch', file: ArtifactFileDto) => {
-    setConfirm({
-      title: `删除${kind === 'report' ? '报告' : '补丁'}文件`,
-      description: kind === 'report'
-        ? `将删除「${file.name}」及其扫描记录和关联，保留补丁文件。`
-        : `将删除「${file.name}」及其与所有报告的关联，保留报告文件。`,
-      confirmLabel: '确认删除',
-      onConfirm: async () => {
-        await deleteArtifact(projectId, versionId, kind, file.name);
-        await load(true);
-        setNotice({ kind: 'success', text: `已删除文件「${file.name}」` });
-      },
-    });
-  };
-
-  const requestRemoveLink = (linkId: number, patchFile: string, reportFile: string) => {
-    setConfirm({
-      title: '移除补丁关联',
-      description: `解除补丁「${patchFile}」与报告「${reportFile}」的关联关系，不会删除文件。`,
-      confirmLabel: '确认移除',
-      onConfirm: async () => {
-        await removePatchLink(projectId, versionId, linkId);
-        await load(true);
-        setNotice({ kind: 'success', text: '已移除补丁关联' });
-      },
-    });
   };
 
   const handleRelease = async (payload: { patchFile?: string; reportFile?: string; note?: string }) => {
@@ -341,6 +517,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
 
       {notice && (
         <div
+          role={notice.kind === 'error' ? 'alert' : 'status'}
           className={cn(
             'flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs',
             notice.kind === 'success'
@@ -385,17 +562,8 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
             </button>
           ))}
         </div>
-        <div className="flex min-w-0 items-center justify-between gap-2 @min-[760px]:pb-1">
-          {versionId ? (
-            <label className="flex min-w-0 items-center gap-2">
-              <span className="shrink-0 text-xs text-muted-foreground">当前版本</span>
-              <select aria-label="当前版本" value={versionId} disabled={versionBusy}
-                className="h-8 min-w-0 max-w-40 truncate rounded-lg border border-input bg-card px-2 text-[13px] font-medium focus-visible:outline-primary"
-                onChange={event => selectVersion(event.target.value)}>
-                {detail.productVersions.map(item => <option key={item.id} value={item.id}>{item.number}</option>)}
-              </select>
-            </label>
-          ) : <span className="text-xs text-muted-foreground">尚未创建版本</span>}
+        <div className="flex min-w-0 items-center justify-end gap-2 @min-[760px]:pb-1">
+          {!versionId && <span className="mr-auto text-xs text-muted-foreground">尚未创建版本</span>}
           <Button size="sm" variant={versionId ? 'outline' : 'default'} disabled={versionBusy}
             onClick={() => setVersionDialog('new')}>
             <Plus className="size-3.5" />新建版本
@@ -410,39 +578,49 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
 
       {section === '版本列表' && (
         <div className="space-y-3">
-          <ProductVersions {...versionManager} />
           {selectedVersion && (
-            <>
+            <div className="space-y-2">
               <VersionWorkflow version={selectedVersion} busy={versionBusy || Boolean(flow)} stageBusy={stageBusy}
+                workflow={detail.workflow}
+                workflowBusy={workflowAction !== null || refreshing}
+                workflowAction={workflowAction}
+                onWorkflowAction={action => void handleWorkflowAction(action)}
                 onStageChange={stage => void handleStageChange(stage)} />
               {flow && selectedVersion.pipelineStage !== 'release' && (
                 <p className="text-sm text-muted-foreground" role="status">{flow.message}</p>
               )}
-              <div inert={refreshing}>
-                <DeliveryList
-                  key={versionId}
-                  detail={detail}
-                  version={selectedVersion}
-                  busy={versionBusy}
-                  refresh={() => load(true)}
-                  onOpen={file => void openArtifact(file.kind, file.name)}
-                  onDownload={file => void downloadArtifact(file.kind, file.name)}
-                  onDelete={file => requestDeleteArtifact(file.kind, file)}
-                  onUnlink={link => requestRemoveLink(link.id, link.patchFile, link.reportFile)}
-                />
-              </div>
-            </>
+            </div>
           )}
+          <div inert={refreshing}>
+            <VersionManagementList
+              detail={detail}
+              busy={versionBusy}
+              onSelect={selectVersion}
+              onEdit={setVersionDialog}
+              onDelete={requestDeleteVersion}
+              onOpen={(targetVersionId, file) => void openArtifact(file.kind, file.name, targetVersionId)}
+              onDownload={(targetVersionId, file) => void downloadArtifact(file.kind, file.name, targetVersionId)}
+            />
+          </div>
         </div>
       )}
 
       {nativeChat ? (
-        section === 'AI 协作' && !refreshing && (
-          <WorkbenchChat projectId={projectId} versionId={versionId}
-            dialogOpen={Boolean(versionDialog || editing || releaseOpen || confirm)} />
+        ((section === 'AI 协作' && !refreshing) ||
+          detail.workflow?.status === 'running' ||
+          detail.workflow?.status === 'paused' ||
+          nativePromptRequest !== null) && (
+          <WorkbenchChat
+            projectId={projectId}
+            versionId={versionId}
+            active={section === 'AI 协作'}
+            dialogOpen={Boolean(versionDialog || editing || releaseOpen || confirm)}
+            promptRequest={nativePromptRequest}
+            onPromptResult={handleNativePromptResult}
+          />
         )
       ) : (
-        <div hidden={section !== 'AI 协作'} className="space-y-3">
+        <div hidden={section !== 'AI 协作'} ref={aiPanelRef} className="space-y-3">
           <ProjectAiPanel
             visible={section === 'AI 协作'}
             projectId={projectId}
@@ -530,14 +708,27 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
   );
 }
 
-function WorkbenchChat({ projectId, versionId, dialogOpen }: {
+function WorkbenchChat({
+  projectId,
+  versionId,
+  active,
+  dialogOpen,
+  promptRequest,
+  onPromptResult,
+}: {
   projectId: string;
   versionId: string;
+  active: boolean;
   dialogOpen: boolean;
+  promptRequest: { id: string; prompt: string; purpose: 'start' | 'pause' | 'resume' } | null;
+  onPromptResult?: (result: { id: string; ok: boolean; error?: string }) => void;
 }) {
   const [failed, setFailed] = useState(false);
   const [ready, setReady] = useState<string | null>(null);
   const anchor = useRef<HTMLDivElement>(null);
+  const sentPromptId = useRef<string | null>(null);
+  const onPromptResultRef = useRef(onPromptResult);
+  onPromptResultRef.current = onPromptResult;
   const host = new URL(window.location.origin);
   host.port = new URLSearchParams(window.location.search).get('hostPort') || '3080';
   const origin = host.origin;
@@ -549,12 +740,23 @@ function WorkbenchChat({ projectId, versionId, dialogOpen }: {
     const timeout = window.setTimeout(() => setFailed(true), 15000);
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== origin || event.source !== window.parent ||
-          event.data?.projectId !== projectId || event.data.requestId !== requestId) return;
-      if (event.data.type === 'vulninsight:chat-ready') {
-        window.clearTimeout(timeout);
-        setReady(requestId);
-      } else if (event.data.type === 'vulninsight:chat-error') {
-        setFailed(true);
+          event.data?.projectId !== projectId) return;
+      if (event.data?.requestId === requestId) {
+        if (event.data.type === 'vulninsight:chat-ready') {
+          window.clearTimeout(timeout);
+          setReady(requestId);
+        } else if (event.data.type === 'vulninsight:chat-error') {
+          setFailed(true);
+        }
+      }
+      if ((event.data?.type === 'vulninsight:prompt-submitted' ||
+          event.data?.type === 'vulninsight:prompt-error') &&
+          typeof event.data.promptId === 'string') {
+        onPromptResultRef.current?.({
+          id: event.data.promptId,
+          ok: event.data.type === 'vulninsight:prompt-submitted',
+          ...(typeof event.data.error === 'string' ? { error: event.data.error } : {}),
+        });
       }
     };
     window.addEventListener('message', onMessage);
@@ -574,21 +776,44 @@ function WorkbenchChat({ projectId, versionId, dialogOpen }: {
   }, [projectId, versionId, origin, failed]);
 
   useEffect(() => {
+    if (!failed || !promptRequest) return;
+    onPromptResultRef.current?.({
+      id: promptRequest.id,
+      ok: false,
+      error: '无法连接 DSH 原生对话',
+    });
+  }, [failed, promptRequest]);
+
+  useEffect(() => {
+    if (!ready || !promptRequest || sentPromptId.current === promptRequest.id) return;
+    sentPromptId.current = promptRequest.id;
+    window.parent.postMessage({
+      type: 'vulninsight:submit-prompt',
+      projectId,
+      requestId: ready,
+      promptId: promptRequest.id,
+      prompt: promptRequest.prompt,
+      purpose: promptRequest.purpose,
+    }, origin);
+  }, [ready, promptRequest, projectId, origin]);
+
+  useEffect(() => {
     const detail = anchor.current?.parentElement;
     if (!ready || !detail) return;
     // The iframe needs its full height for project dialogs. Otherwise keep
     // just the project controls visible above the host's native conversation.
     const layout = () => {
-      const height = dialogOpen ? 0 : Math.ceil(detail.getBoundingClientRect().bottom);
+      const height = dialogOpen || !active ? 0 : Math.ceil(detail.getBoundingClientRect().bottom);
       window.parent.postMessage({ type: 'vulninsight:chat-layout', projectId, requestId: ready, height }, origin);
     };
     const observer = new ResizeObserver(layout);
     observer.observe(detail);
     layout();
     return () => observer.disconnect();
-  }, [ready, projectId, dialogOpen, origin]);
+  }, [ready, projectId, dialogOpen, origin, active]);
 
   if (ready) return <div ref={anchor} hidden data-chat-ready />;
+  if (!active) return <div ref={anchor} hidden />;
   return (
     <div role="status" className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
       {failed ? <>
@@ -597,6 +822,38 @@ function WorkbenchChat({ projectId, versionId, dialogOpen }: {
       </> : <><Loader2 className="size-4 animate-spin" />正在打开项目对话…</>}
     </div>
   );
+}
+
+function buildFallbackWorkflowPrompt(detail: ProjectDetailDto, version: ProductVersionDto): string {
+  const instruction =
+    `请使用 vuln-patch-mg skill，针对当前版本「${version.number}」执行完整的漏洞处理流程：` +
+    '漏洞扫描、漏洞分析报告、补丁制作、补丁安装、漏洞复扫与交付验证，并持续同步当前操作、漏洞信息、处理进度和产出文件。';
+  const context = {
+    project: detail.project,
+    currentVersion: version,
+    artifacts: detail.artifacts,
+    scans: detail.scans,
+    patchLinks: detail.patchLinks,
+    history: detail.versionSummaries ?? [],
+    versions: detail.versions,
+    workflow: detail.workflow,
+  };
+  return [
+    '/goal 你是 VulnInsight 的漏洞处理流程执行助手，请使用简体中文持续汇报进度。',
+    '请读取并调用 vuln-patch-mg skill（workspace.patchSkillDir/SKILL.md），严格针对当前项目版本执行漏洞处理流程。',
+    '所有操作限定在项目工作区与当前版本目录内，保护账号凭据；遇到需要人工确认、权限不足或无法继续的情况时明确说明原因。',
+    '',
+    instruction,
+    '',
+    '【项目资料】',
+    'VulnInsight 当前项目资料（只读快照，可能随时间更新；以最新工具查询结果为准）：',
+    '```json',
+    JSON.stringify(context, null, 2),
+    '```',
+    '',
+    '【漏洞处理流程任务】',
+    instruction,
+  ].join('\n');
 }
 
 function ReleaseDialog({

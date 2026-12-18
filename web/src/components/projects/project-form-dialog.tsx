@@ -29,7 +29,6 @@ interface FormState {
   planDueAt: string;
   pendingTasks: string;
   description: string;
-  blockerReason: string;
   envName: string;
   envUrl: string;
   sshUsername: string;
@@ -46,7 +45,6 @@ const EMPTY_FORM: FormState = {
   planDueAt: '',
   pendingTasks: '0',
   description: '',
-  blockerReason: '',
   envName: '',
   envUrl: '',
   sshUsername: '',
@@ -64,7 +62,6 @@ function formFromProject(project: OwnerProjectDto): FormState {
     planDueAt: project.planDueAt,
     pendingTasks: String(project.pendingTasks ?? 0),
     description: project.description,
-    blockerReason: project.blockerReason,
     envName: project.testEnv.name,
     envUrl: project.testEnv.url,
     sshUsername: project.testEnv.sshUsername,
@@ -119,7 +116,6 @@ export function ProjectFormDialog({
       planDueAt: form.planDueAt.trim(),
       ...(isEdit ? { pendingTasks: Math.round(pending) } : {}),
       description: form.description.trim(),
-      blockerReason: form.blockerReason.trim(),
       envName: form.envName.trim(),
       envUrl: form.envUrl.trim(),
       sshUsername: form.sshUsername.trim(),
@@ -190,15 +186,15 @@ export function ProjectFormDialog({
                 maxLength={100}
               />
             </Field>
-            <Field label="负责团队">
+            <Field label="产品负责人">
               <Input
                 value={form.team}
                 onChange={(event) => update('team', event.target.value)}
-                placeholder="留空则回退负责人"
+                placeholder="留空则回退运维负责人"
                 maxLength={100}
               />
             </Field>
-            <Field label="负责人">
+            <Field label="运维负责人">
               <Input
                 value={form.owner}
                 onChange={(event) => update('owner', event.target.value)}
@@ -230,15 +226,6 @@ export function ProjectFormDialog({
                 value={form.description}
                 onChange={(event) => update('description', event.target.value)}
                 placeholder="项目目标、范围与交付说明"
-                maxLength={2000}
-              />
-            </Field>
-            <Field label="阻塞/延期原因" className="sm:col-span-2">
-              <Textarea
-                rows={2}
-                value={form.blockerReason}
-                onChange={(event) => update('blockerReason', event.target.value)}
-                placeholder="如无阻塞可留空"
                 maxLength={2000}
               />
             </Field>

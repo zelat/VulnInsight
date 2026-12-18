@@ -3,10 +3,11 @@ import { createReadStream, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { artifactPath, parseReportFile, sanitizeFileName, versionDir, WorkspaceError } from './workspace.js';
 import { environmentAddress } from './project-context.js';
-import type { PipelineStage, ProjectRow } from './types.js';
+import type { PipelineStage, ProjectRow, ScanRecordDto } from './types.js';
 
 const steps: Record<string, [PipelineStage, string]> = {
   baseline: ['vuln_scan', '等待初扫和分析报告'],
+  report: ['vuln_report', '初扫完成，等待核对漏洞分析报告'],
   package: ['patch_dev', '等待制作离线补丁包'],
   install: ['patch_install', '等待在测试环境安装补丁'],
   first: ['vuln_verify', '等待首次复扫'],
@@ -16,7 +17,17 @@ const steps: Record<string, [PipelineStage, string]> = {
   ready: ['vuln_verify', '两次复扫均无中危及以上漏洞，可以发布'],
 };
 
-type Scan = { id: string; name: string; hash: string; valid: boolean; blocking: number; started: number; ended: number };
+type Scan = {
+  id: string;
+  name: string;
+  hash: string;
+  valid: boolean;
+  blocking: number;
+  started: number;
+  ended: number;
+  raw?: string;
+  rawHash?: string;
+};
 type Installation = { hash: string; at: string };
 interface State {
   next: string;
@@ -30,7 +41,64 @@ interface State {
   reinstalled: Installation;
 }
 
-export function patchWorkflow(root: string, project: ProjectRow, versionId: string) {
+export function workflowReportNames(root: string, project: ProjectRow, versionId: string) {
+  const names: Partial<Record<'baseline' | 'first' | 'second', string>> = {};
+  const path = join(versionDir(root, project.id, versionId), '.vuln-patch-mg.json');
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return names;
+  try {
+    const state = JSON.parse(readFileSync(path, 'utf8')) as { reports?: Record<string, { name?: unknown }> };
+    for (const key of ['baseline', 'first', 'second'] as const) {
+      const name = state.reports?.[key]?.name;
+      if (typeof name === 'string' && name) names[key] = name;
+    }
+  } catch {
+    // Ignore malformed workflow state for the overview list.
+  }
+  return names;
+}
+
+function ingestedScanReady(
+  root: string,
+  project: ProjectRow,
+  versionId: string,
+  scan: Scan | undefined,
+  records?: ScanRecordDto[],
+) {
+  if (!scan?.valid || !scan.id || !scan.name || !scan.raw || !scan.rawHash) return false;
+  if (!/^\.vuln-patch-mg-raw\/(baseline|first|second)-\d+\.json$/.test(scan.raw)) return false;
+  if (!/^[a-f0-9]{64}$/.test(scan.rawHash) || !/^[a-f0-9]{64}$/.test(scan.hash)) return false;
+  const versionRoot = versionDir(root, project.id, versionId);
+  const rawPath = join(versionRoot, scan.raw);
+  const rawStat = lstatSync(rawPath, { throwIfNoEntry: false });
+  if (!rawStat?.isFile()) return false;
+  try {
+    const rawData = readFileSync(rawPath);
+    if (createHash('sha256').update(rawData).digest('hex') !== scan.rawHash) return false;
+    const parsed = JSON.parse(rawData.toString('utf8')) as { result?: { status?: unknown; complete?: unknown } };
+    if (parsed.result?.status !== 'completed' || parsed.result?.complete !== true) return false;
+  } catch {
+    return false;
+  }
+  if (sanitizeFileName(scan.name) !== scan.name) return false;
+  const report = artifactPath(root, project.id, 'report', scan.name, versionId);
+  const reportStat = lstatSync(report, { throwIfNoEntry: false });
+  if (!reportStat?.isFile()) return false;
+  try {
+    if (createHash('sha256').update(readFileSync(report)).digest('hex') !== scan.hash) return false;
+  } catch {
+    return false;
+  }
+  if (records && !records.some(record => record.fileName === scan.name)) return false;
+  return true;
+}
+
+export function patchWorkflow(
+  root: string,
+  project: ProjectRow,
+  versionId: string,
+  ingestedScans?: ScanRecordDto[],
+) {
   const path = join(versionDir(root, project.id, versionId), '.vuln-patch-mg.json');
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat) return;
@@ -42,10 +110,25 @@ export function patchWorkflow(root: string, project: ProjectRow, versionId: stri
       return blocked('测试环境或版本与扫描记录不符');
     }
     const [stage, message] = steps[state.next];
-    if (state.next === 'baseline' && state.scanId) {
-      return { ready: false, stage: 'vuln_report' as const, message: '等待初扫结果并生成漏洞分析报告' };
-    }
     const { baseline, first, second } = state.reports;
+    if (state.next === 'baseline') {
+      if (state.scanId) {
+        return { ready: false, stage: 'vuln_scan' as const, message: '漏洞扫描中，等待扫描任务完成' };
+      }
+      if (baseline && ingestedScanReady(root, project, versionId, baseline, ingestedScans)) {
+        return { ready: false, stage: 'vuln_report' as const, message: steps.report![1] };
+      }
+      if (baseline && !baseline.valid) {
+        return { ready: false, stage: 'vuln_scan' as const, message: '扫描覆盖未核实，请重新扫描' };
+      }
+      return { ready: false, stage: 'vuln_scan' as const, message };
+    }
+    if (state.next === 'report') {
+      if (!ingestedScanReady(root, project, versionId, baseline, ingestedScans)) {
+        return { ready: false, stage: 'vuln_scan' as const, message: '等待初扫扫描任务完成且原始扫描结果完整入库' };
+      }
+      return { ready: false, stage, message };
+    }
     if (state.next !== 'ready') {
       const last = second ?? first ?? baseline;
       if (last && !last.valid) return { ready: false, stage, message: '扫描覆盖未核实，请重新扫描' };

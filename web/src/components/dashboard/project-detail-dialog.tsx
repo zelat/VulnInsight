@@ -46,7 +46,7 @@ export function ProjectDetailDialog({
               onClick={() => onRemind(project)}
             >
               {!reminding && <RotateCw className="h-3.5 w-3.5" />}
-              催办负责人
+              催办运维负责人
             </Button>
           </>
         ) : undefined
@@ -55,8 +55,8 @@ export function ProjectDetailDialog({
       {project && (
         <div className="space-y-4">
           <dl className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
-            <DetailItem label="负责团队" value={teamOf(project)} />
-            <DetailItem label="负责人" value={project.owner || '—'} />
+            <DetailItem label="产品负责人" value={teamOf(project)} />
+            <DetailItem label="运维负责人" value={project.owner || '—'} />
             <DetailItem label="计划完成时间" value={project.planDueAt || '—'} mono />
             <DetailItem
               label="当前延期"
@@ -76,13 +76,6 @@ export function ProjectDetailDialog({
             <DetailItem label="创建时间" value={formatDateTime(project.createdAt)} mono />
             <DetailItem label="最近更新" value={formatDateTime(project.updatedAt)} mono />
           </dl>
-
-          <div>
-            <div className="mb-1.5 text-xs font-medium text-muted-foreground">阻塞原因</div>
-            <div className="whitespace-pre-wrap rounded-lg border border-border bg-muted/40 px-3.5 py-3 text-sm leading-relaxed text-foreground">
-              {project.blockerReason || '暂未填写阻塞原因'}
-            </div>
-          </div>
         </div>
       )}
     </Dialog>

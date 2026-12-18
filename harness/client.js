@@ -4,8 +4,8 @@ window.__ModuleLoader__.load({
   factory(require) {
     const { createElement: h, Fragment, useEffect, useRef, useState } = require('react');
     const panels = [
+      { route: 'admin', label: 'Dashboard', path: 'M3 3h7v10H3z M14 3h7v6h-7z M3 17h7v4H3z M14 13h7v8h-7z' },
       { route: 'projects', label: '项目管理', path: 'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M8 12v4m4-4v2m4-2v3' },
-      { route: 'admin', label: '项目监控看板', path: 'M3 3h7v10H3z M14 3h7v6h-7z M3 17h7v4H3z M14 13h7v8h-7z' },
     ];
 
     function BrandMark({ size }) {
@@ -73,7 +73,37 @@ window.__ModuleLoader__.load({
         signal.throwIfAborted();
       }
 
-      function ProjectChat({ chat, slot, runtime, remember, visible }) {
+      async function submitNativePrompt(getSessionId, prompt) {
+        const deadline = Date.now() + 6000;
+        const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+        let sessionId = getSessionId();
+        while (!sessionId && Date.now() < deadline) {
+          await delay(25);
+          sessionId = getSessionId();
+        }
+        if (!sessionId) throw new Error('原生对话框尚未就绪');
+        const conversation = ctx.conversation;
+        const input = conversation?.input;
+        if (!input) throw new Error('原生对话框输入服务不可用');
+        let shell = null;
+        while (!shell && Date.now() < deadline) {
+          if (ctx.sessions.binding(sessionId)) {
+            try {
+              shell = typeof input.shell === 'function'
+                ? input.shell(sessionId)
+                : input.for(ctx.sessions.scope(sessionId));
+            } catch {
+              shell = null;
+            }
+          }
+          if (!shell) await delay(25);
+        }
+        if (!shell) throw new Error('原生对话框输入框尚未就绪');
+        shell.setDraft(prompt);
+        shell.submit('queue', 'click');
+      }
+
+      function ProjectChat({ chat, slot, runtime, remember, activeSession, visible }) {
         const { useWorkspaces, useSessions, SessionProvider, renderSlot } = runtime;
         const registry = useWorkspaces(state => state);
         const sessions = useSessions(state => state);
@@ -87,7 +117,11 @@ window.__ModuleLoader__.load({
           const session = ctx.sessions.retain(id, { source: 'vulninsight', facets: { conversation: true } });
           setReference({ id, session });
           remember.current = id;
-          return () => session.release();
+          activeSession.current = id;
+          return () => {
+            if (activeSession.current === id) activeSession.current = null;
+            session.release();
+          };
         }, [id]);
         async function newSession() {
           setCreating(true);
@@ -125,6 +159,30 @@ window.__ModuleLoader__.load({
             renderSlot(slot, {})));
       }
 
+      function selectDefaultPanel() {
+        try {
+          if (ctx.layout?.panelInfo.getSnapshot().activePanelId === null) {
+            ctx.layout.selectPanel('vulnsight-admin');
+          }
+        } catch {
+          // The main panel entry may not be registered yet; the admin
+          // registration below calls this again once the slot is available.
+        }
+      }
+
+      // Remove the built-in New Session button from the workbench sidebar.
+      ctx.slots.inject('sidebar.session.action', () => ctx.slots.register({
+        name: 'sidebar.session.action', id: 'vulnsight-hide-new-session',
+      }, () => null));
+      if (typeof document !== 'undefined') {
+        const style = document.createElement('style');
+        style.textContent = 'div:has(> [data-slot="sidebar.session.action"]) { display: none !important; }';
+        document.head.appendChild(style);
+        if (typeof ctx.effect === 'function') {
+          ctx.effect(() => () => style.remove(), 'vulnsight: hide new session row');
+        }
+      }
+
       ctx.slots.inject('sidebar.workspaces', () =>
         ctx.slots.register({ name: 'sidebar.workspaces', priority: -10 }, () => null));
       ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark' }, BrandMark));
@@ -149,6 +207,7 @@ window.__ModuleLoader__.load({
           src.hash = '/' + panel.route;
           const frame = useRef(null);
           const lastSession = useRef(null);
+          const activeSession = useRef(null);
           const [chat, setChat] = useState(null);
           const [height, setHeight] = useState(0);
           useEffect(() => {
@@ -156,6 +215,7 @@ window.__ModuleLoader__.load({
             function close() {
               pending?.request.abort();
               pending = undefined;
+              activeSession.current = null;
               setChat(null);
               setHeight(0);
             }
@@ -184,6 +244,23 @@ window.__ModuleLoader__.load({
                 if (data.type === 'vulninsight:chat-layout' && Number.isFinite(data.height)) {
                   setHeight(Math.max(0, data.height));
                 }
+                if (data.type === 'vulninsight:submit-prompt') {
+                  if (typeof data.prompt !== 'string' || typeof data.promptId !== 'string') return;
+                  const source = event.source;
+                  const reply = (type, extra = {}) => source.postMessage({
+                    type,
+                    projectId: data.projectId,
+                    requestId: data.requestId,
+                    promptId: data.promptId,
+                    ...extra,
+                  }, src.origin);
+                  submitNativePrompt(() => activeSession.current, data.prompt).then(
+                    () => reply('vulninsight:prompt-submitted'),
+                    error => reply('vulninsight:prompt-error', {
+                      error: error instanceof Error ? error.message : String(error),
+                    }),
+                  );
+                }
               }
             }
             window.addEventListener('message', receive);
@@ -207,18 +284,25 @@ window.__ModuleLoader__.load({
               style: { colorScheme, display: 'block', width: '100%', border: 0, minHeight: 0,
                 flex: visible ? '0 0 ' + height + 'px' : '1 1 auto' },
             }),
-            chat && h(ProjectChat, { key: chat.requestId, chat, slot, runtime, remember: lastSession, visible }));
+            chat && h(ProjectChat, {
+              key: chat.requestId, chat, slot, runtime, remember: lastSession,
+              activeSession, visible,
+            }));
         }
-        ctx.slots.inject('main', () => ctx.slots.register({
-          name: 'main', key: id, children: { [slot]: { kind: 'single', scope: 'session' } },
-        }, ProjectPanel));
+        ctx.slots.inject('main', () => {
+          const dispose = ctx.slots.register({
+            name: 'main', key: id, children: { [slot]: { kind: 'single', scope: 'session' } },
+          }, ProjectPanel);
+          if (panel.route === 'admin') selectDefaultPanel();
+          return dispose;
+        });
         ctx.slots.inject(slot, () => ctx.slots.register({ name: slot }, ProjectConversation));
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist', id, order: index - 20, label: panel.label,
         }, Icon));
       }
     }
-    return { inject: ['slots', 'theme', 'uiWorkspace', 'workspaces', 'sessions'], apply };
+    return { inject: ['slots', 'theme', 'layout', 'uiWorkspace', 'workspaces', 'sessions', 'conversation'], apply };
   },
   meta: () => ({}),
 });

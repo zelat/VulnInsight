@@ -84,6 +84,7 @@ export const initializeNessusApi = (newConfig: Partial<NessusConfig> = {}) => {
 // ---------------------------------------------------------------------------
 
 const REQUEST_TIMEOUT_MS = 30_000;
+const LAUNCH_TIMEOUT_MS = 120_000;
 
 // Agents are created lazily and reused across requests (keep-alive friendly).
 const keepAliveHttpAgent = new http.Agent({ keepAlive: true });
@@ -111,6 +112,7 @@ interface NessusRequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   body?: unknown;
   query?: Record<string, string | number | boolean | undefined>;
+  timeoutMs?: number;
 }
 
 /**
@@ -147,7 +149,7 @@ const buildUrl = (path: string, query?: NessusRequestOptions['query']): URL => {
  * MCP error response instead of crashing the process.
  */
 const nessusRequest = async <T = unknown>(path: string, options: NessusRequestOptions = {}): Promise<T> => {
-  const { method = 'GET', body, query } = options;
+  const { method = 'GET', body, query, timeoutMs = REQUEST_TIMEOUT_MS } = options;
 
   if (!config.accessKey || !config.secretKey) {
     throw new Error(
@@ -166,7 +168,7 @@ const nessusRequest = async <T = unknown>(path: string, options: NessusRequestOp
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   let response;
   try {
@@ -185,7 +187,7 @@ const nessusRequest = async <T = unknown>(path: string, options: NessusRequestOp
     const message = err instanceof Error ? err.message : String(err);
     const code = (err as { code?: string })?.code;
     const reason = code && !message.includes(code) ? `${message} [${code}]` : message;
-    const abortHint = controller.signal.aborted ? ` (timed out after ${REQUEST_TIMEOUT_MS}ms)` : '';
+    const abortHint = controller.signal.aborted ? ` (timed out after ${timeoutMs}ms)` : '';
     throw new Error(`Failed to reach Nessus API at ${url.origin}: ${reason}${abortHint}`);
   } finally {
     clearTimeout(timeout);
@@ -368,7 +370,7 @@ export interface StartScanPolicy {
 export async function refreshPatchPolicy() {
   if (config.useMock) throw new Error('当前为模拟模式，无法更新真实策略');
   return updateToday(
-    () => nessusRequest('/policies/4'),
+    () => nessusRequest('/editor/policy/4'),
     body => nessusRequest('/policies/4', { method: 'PUT', body }),
   );
 }
@@ -478,10 +480,30 @@ export const startScan = async (target: string, scanType: string, policy?: Start
   }
 
   try {
-    await nessusRequest(`/scans/${scanId}/launch`, { method: 'POST' });
+    await nessusRequest(`/scans/${scanId}/launch`, { method: 'POST', timeoutMs: LAUNCH_TIMEOUT_MS });
   } catch (launchError) {
-    const reason = launchError instanceof Error ? launchError.message : String(launchError);
-    throw new Error(`Scan ${scanId} was created (${label}) but could not be launched: ${reason}`);
+    // The launch endpoint can block while Nessus initializes the scan and
+    // exceed the client timeout even though the launch actually succeeded.
+    // Check the real scan state before reporting failure.
+    let currentStatus: string | undefined;
+    try {
+      const state = await nessusRequest<{ info?: { status?: string } }>(`/scans/${encodeURIComponent(String(scanId))}`);
+      currentStatus = state?.info?.status;
+    } catch {
+      // Keep currentStatus undefined; fall through to the launch error.
+    }
+    const launchedStatuses = ['running', 'queued', 'initializing', 'importing', 'paused', 'completed'];
+    if (!currentStatus || !launchedStatuses.includes(currentStatus.toLowerCase())) {
+      const reason = launchError instanceof Error ? launchError.message : String(launchError);
+      const statusHint = currentStatus ? ` (current scan status: ${currentStatus})` : '';
+      throw new Error(`Scan ${scanId} was created (${label}) but could not be launched: ${reason}${statusHint}`);
+    }
+    console.error(`Launch request for scan ${scanId} timed out, but Nessus reports status "${currentStatus}"; treating as launched.`);
+    return {
+      scan_id: String(scanId),
+      status: currentStatus === 'completed' ? 'completed' : 'queued',
+      message: `Scan created using ${label}; launch response timed out, but Nessus reports status "${currentStatus}".`
+    };
   }
 
   return {

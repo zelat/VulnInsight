@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import {
-  AlertCircle, ExternalLink, Eye, EyeOff, FileText,
+  ExternalLink, Eye, EyeOff, FileText,
   Pencil, Plus, Server, type LucideIcon,
 } from 'lucide-react';
 import { projectStatusLabel } from '../../lib/projects';
@@ -20,12 +20,6 @@ export function ProjectOverview({ project, versionManager, onEditEnvironment }: 
   const selectedVersion = versionManager.versions.find(v => v.id === versionManager.selectedId);
   return (
     <div className="space-y-3 [overflow-wrap:anywhere]">
-      {project.blockerReason && (
-        <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-[13px] text-amber-800 dark:text-amber-300">
-          <AlertCircle className="mt-0.5 size-4 shrink-0" />
-          <span className="whitespace-pre-wrap"><strong>阻塞或延期原因　</strong>{project.blockerReason}</span>
-        </div>
-      )}
       <div className="grid gap-3 @min-[820px]:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
         <ProjectInfo project={project} version={selectedVersion} />
         <ProductVersions {...versionManager} />
@@ -62,8 +56,8 @@ function ProjectInfo({ project, version }: { project: OwnerProjectDto; version?:
         <span className="text-xs text-muted-foreground">处理状态　{projectStatusLabel(project.status)}</span>
       </Heading>
       <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3.5">
-        <Field label="负责人">{project.owner}</Field>
-        <Field label="负责团队">{project.team || '未分配'}</Field>
+        <Field label="运维负责人">{project.owner}</Field>
+        <Field label="产品负责人">{project.team || '未分配'}</Field>
         <Field label="计划完成">
           {project.planDueAt || '未设置'}
           {project.lifecycleStatus === 'delayed' && project.delayDays > 0 && (
