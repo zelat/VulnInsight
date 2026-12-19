@@ -1,13 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+import { serverDir } from '../config.js';
 import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
 import type { ConnectorCapability, ConnectorDefinition, ResourceDefaults } from './registry.js';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const defaultProtoPath = resolve(here, '../../resources/connectors/connector.proto');
+const defaultProtoPath = resolve(serverDir, 'resources/connectors/connector.proto');
 
 export type ConnectorSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 

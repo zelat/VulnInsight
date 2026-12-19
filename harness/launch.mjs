@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { config } from 'dotenv';
+import { preparePlugin } from '../plugin/vulninsight/prepare.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const env = {};
@@ -44,14 +45,9 @@ if (!existsSync(userPatch)) writeFileSync(userPatch, '[]\n');
 const plugin = resolve(overlay, 'projects');
 const scope = resolve(overlay, 'node_modules/@vulnsight');
 mkdirSync(scope, { recursive: true });
-mkdirSync(plugin, { recursive: true });
+preparePlugin(plugin, portal);
 if (!existsSync(resolve(scope, 'projects'))) symlinkSync(plugin, resolve(scope, 'projects'), 'junction');
 mkdirSync(workspace, { recursive: true });
-for (const file of ['index.js', 'workspaces.js', 'package.json']) {
-  copyFileSync(resolve(import.meta.dirname, file), resolve(plugin, file));
-}
-const client = readFileSync(resolve(import.meta.dirname, 'client.js'), 'utf8');
-writeFileSync(resolve(plugin, 'client.js'), client.replace('__PORTAL_PORT__', String(portal)));
 
 const database = resolve(root, 'server', setting('DB_PATH') || 'data/vulnsight.db');
 const api = 'http://127.0.0.1:' + Number(setting('PORT') || 8787);

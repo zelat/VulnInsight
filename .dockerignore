@@ -16,6 +16,8 @@
 !skills/
 !skills/vuln-patch-mg/
 !harness/
+!plugin/
+!plugin/vulninsight/
 !deploy/
 !deploy/app/
 .env*

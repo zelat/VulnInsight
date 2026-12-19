@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { preparePlugin } from './prepare.mjs';
 import { projectWorkspaceSync } from './workspaces.js';
 
 test('DSH keeps same-name projects separate and preserves unrelated workspaces', async t => {
@@ -49,8 +50,13 @@ test('DSH keeps same-name projects separate and preserves unrelated workspaces',
   assert.equal(remaining.title, '改名');
 });
 
-test('DSH sidebar entries open the matching project panels without forwarding host URL parameters', () => {
-  const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8');
+test('DSH sidebar entries open the matching project panels without forwarding host URL parameters', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'vi-plugin-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  preparePlugin(directory, 8787);
+  preparePlugin(directory, 5173);
+  const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
+  const source = readFileSync(join(directory, manifest.exports['./client']), 'utf8');
   const slots = [];
   const selectedPanels = [];
   const context = {
@@ -63,10 +69,11 @@ test('DSH sidebar entries open the matching project panels without forwarding ho
       register: (options, view) => slots.push({ ...options, view }),
     },
   };
-  runInNewContext(source.replace('__PORTAL_PORT__', '5173'), {
+  const load = script => runInNewContext(script, {
     location: new URL('http://127.0.0.1:3080/?test=host-only'),
     URL,
     window: { __ModuleLoader__: { load(module) {
+      assert.equal(module.id, manifest.name);
       const plugin = module.factory(() => ({
         useRef: current => ({ current }), useEffect: () => {}, useState: value => [value],
         createElement: (tag, props, ...children) => ({ tag, ...props, children, text: children[0] }),
@@ -74,6 +81,12 @@ test('DSH sidebar entries open the matching project panels without forwarding ho
       plugin.apply(context);
     } } },
   });
+  load(readFileSync(new URL('./client.js', import.meta.url), 'utf8'));
+  assert.equal(slots.some(slot => slot.name.startsWith('sidebar.brand.') || slot.name === 'sidebar.workspaces'), false);
+  assert.deepEqual(slots.filter(slot => slot.name === 'sidebar.panellist').map(slot => slot.label),
+    ['项目管理', '项目监控看板']);
+  slots.length = 0;
+  load(source);
   assert.equal(slots.find(slot => slot.name === 'sidebar.brand.name').view().text, 'VulnInsight');
   assert.deepEqual(selectedPanels, ['vulnsight-admin']);
   const newSessionAction = slots.find(slot => slot.name === 'sidebar.session.action');
