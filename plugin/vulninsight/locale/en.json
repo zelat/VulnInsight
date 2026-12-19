@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "VulnInsight workbench",
+    "description": "Adds Project management and Project monitoring dashboard entries to the sidebar, connects project chats to VulnInsight projects, and injects each project's current snapshot into matching project sessions. Uses the DSH owner session without a separate login."
+  }
+}

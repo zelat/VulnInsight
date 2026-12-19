@@ -9,6 +9,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { Button } from '../ui/button';
+import { dshPortal } from '../../lib/api';
 import { Sidebar } from './sidebar';
 import type { UserDto } from '../../lib/types';
 
@@ -57,13 +58,13 @@ export function AppShell({
   if (embedded) {
     return (
       <div className="flex h-dvh min-w-0 flex-col bg-background text-foreground">
-        <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-4">
+        {!dshPortal && <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-4">
           <span className="truncate text-sm font-medium">VulnInsight</span>
           <span className="ml-auto truncate text-xs text-muted-foreground">{user.username}</span>
           <Button variant="ghost" size="iconSm" onClick={onLogout} aria-label="退出登录" title="退出登录">
             <LogOut className="size-4" />
           </Button>
-        </header>
+        </header>}
         <main className="min-h-0 flex-1 overflow-y-auto p-3 md:p-4 has-[[data-chat-ready]]:overflow-hidden has-[[data-chat-ready]]:pb-0">{children}</main>
       </div>
     );

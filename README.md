@@ -1,6 +1,8 @@
 # VulnInsight
 
-工作台使用 [DeepSeek Harness Web](https://github.com/deepseek-ai/deepseek-harness) 和本地插件 `@vulnsight/projects`。DSH 负责侧栏、会话和设置。项目管理与监控看板使用原有 React 页面、Express API 和 SQLite 数据。
+工作台使用 [DeepSeek Harness Web](https://github.com/deepseek-ai/deepseek-harness) 和本地插件 [`@vulnsight/projects`](plugin/vulninsight/README.md)。DSH 负责侧栏、会话和设置。项目管理与监控看板使用原有 React 页面、Express API 和 SQLite 数据。
+
+独立安装到原生 DSH Web 时，运行 `npm run pack:plugin` 后在插件管理器选择 `plugin/dist/` 中的 `.tgz` 安装包。详见[独立包安装说明](plugin/vulninsight/README.md)。
 
 ## 安装与部署
 
@@ -109,7 +111,7 @@ ssh -N -o ExitOnForwardFailure=yes \
 
 ## 集成方式
 
-[harness/client.js](harness/client.js) 将两个入口注册到 DSH 的 `sidebar.panellist` 和 `main`。主面板通过 iframe 载入项目页面，使用独立来源并跟随 DSH 主题。开发时项目页端口为 5173，构建后使用 API 端口（默认 8787）。保留独立项目页与原有深链接。原连接器页面已移除，旧链接显示项目管理，已有数据保留。
+[plugin/vulninsight/client.js](plugin/vulninsight/client.js) 将两个入口注册到 DSH 的 `sidebar.panellist` 和 `main`。主面板通过 iframe 载入项目页面，使用独立来源并跟随 DSH 主题。开发时项目页端口为 5173，构建后使用 API 端口（默认 8787）。保留独立项目页与原有深链接。原连接器页面已移除，旧链接显示项目管理，已有数据保留。
 
 [harness/launch.mjs](harness/launch.mjs) 在启动时生成专用的 `vulnsight` 配置档案并加载插件。修改插件后需重启工作台。DSH Web 使用 `DSH_WEB_PORT`（默认 3080）及 `DSH_WEB_HOME`（默认 `server/data/dsh-web`）。工作台内的「AI 协作」使用 DSH Web 的会话和设置。独立项目页和普通账号使用原有的 SDK 会话及 `DSH_HOME`、`DSH_PROFILE` 配置。项目数据库默认位于 `server/data/vulnsight.db`。
 

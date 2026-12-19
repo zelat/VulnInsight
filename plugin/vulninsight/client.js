@@ -50,6 +50,15 @@ window.__ModuleLoader__.load({
       }, { slots: { views: ChatView } });
     }
 
+    function bakedPortalOrigin() {
+      // prepare.mjs substitutes the literal for the dedicated launch profile.
+      const port = '__PORTAL_PORT__';
+      if (!/^\d+$/.test(port)) return null;
+      const origin = new URL(location.origin);
+      origin.port = port;
+      return origin.origin;
+    }
+
     function apply(ctx) {
       // A new project can be registered on demand before the DSH client
       // receives its workspace stream update. Never fall back to the last cwd.
@@ -125,10 +134,12 @@ window.__ModuleLoader__.load({
             renderSlot(slot, {})));
       }
 
-      ctx.slots.inject('sidebar.workspaces', () =>
-        ctx.slots.register({ name: 'sidebar.workspaces', priority: -10 }, () => null));
-      ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark' }, BrandMark));
-      ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name' }, BrandName));
+      if (bakedPortalOrigin()) {
+        ctx.slots.inject('sidebar.workspaces', () =>
+          ctx.slots.register({ name: 'sidebar.workspaces', priority: -10 }, () => null));
+        ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark' }, BrandMark));
+        ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name' }, BrandName));
+      }
       for (const [index, panel] of panels.entries()) {
         const id = 'vulnsight-' + panel.route;
         function Icon({ size }) {
@@ -141,17 +152,29 @@ window.__ModuleLoader__.load({
         const slot = id + '.conversation';
         function ProjectPanel(runtime) {
           const colorScheme = runtime.useTheme(snapshot => snapshot.active.colorScheme);
-          const src = new URL(location.origin);
-          src.port = '__PORTAL_PORT__';
-          src.searchParams.set('shell', 'dsh');
-          src.searchParams.set('hostPort', location.port);
-          src.searchParams.set('projectChat', 'native');
-          src.hash = '/' + panel.route;
+          const [portalOrigin, setPortalOrigin] = useState(bakedPortalOrigin());
+          const [portalFailed, setPortalFailed] = useState(false);
           const frame = useRef(null);
           const lastSession = useRef(null);
           const [chat, setChat] = useState(null);
           const [height, setHeight] = useState(0);
           useEffect(() => {
+            if (portalOrigin) return;
+            const controller = new AbortController();
+            fetch('/vulninsight/config', { signal: controller.signal, credentials: 'same-origin' })
+              .then(response => response.ok ? response.json() : Promise.reject(new Error('无法读取 VulnInsight 门户配置')))
+              .then(data => {
+                if (typeof data?.portalOrigin === 'string') setPortalOrigin(new URL(data.portalOrigin, location.origin).href);
+                else setPortalFailed(true);
+              })
+              .catch(error => {
+                if (error.name !== 'AbortError') setPortalFailed(true);
+              });
+            return () => controller.abort();
+          }, [portalOrigin]);
+          useEffect(() => {
+            if (!portalOrigin) return;
+            const targetOrigin = new URL(portalOrigin).origin;
             let pending;
             function close() {
               pending?.request.abort();
@@ -160,7 +183,7 @@ window.__ModuleLoader__.load({
               setHeight(0);
             }
             function receive(event) {
-              if (event.origin !== src.origin || event.source !== frame.current?.contentWindow) return;
+              if (event.origin !== targetOrigin || event.source !== frame.current?.contentWindow) return;
               const data = event.data;
               if (data === 'vulninsight:logout') return location.replace('/');
               if (typeof data?.requestId !== 'string' || typeof data.projectId !== 'string') return;
@@ -171,7 +194,7 @@ window.__ModuleLoader__.load({
                 const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12000)]);
                 const reply = type => event.source.postMessage({
                   type, projectId: data.projectId, requestId: data.requestId,
-                }, src.origin);
+                }, targetOrigin);
                 openProject(data.projectId, lastSession.current, signal).then(target => {
                   if (request.signal.aborted) return;
                   setChat({ ...target, requestId: data.requestId });
@@ -188,13 +211,21 @@ window.__ModuleLoader__.load({
             }
             window.addEventListener('message', receive);
             const iframe = frame.current;
+            if (!iframe) return () => window.removeEventListener('message', receive);
             iframe.addEventListener('load', close);
             return () => {
               pending?.request.abort();
               iframe.removeEventListener('load', close);
               window.removeEventListener('message', receive);
             };
-          }, []);
+          }, [portalOrigin]);
+          const src = portalOrigin ? new URL(portalOrigin) : null;
+          if (src) {
+            src.searchParams.set('shell', 'dsh');
+            src.searchParams.set('hostPort', location.port);
+            src.searchParams.set('projectChat', 'native');
+            src.hash = '/' + panel.route;
+          }
           // Keep the same portal frame mounted. Its header and tabs size the
           // first row, and the native DSH transcript scrolls in the second.
           const visible = chat && height > 0;
@@ -202,11 +233,13 @@ window.__ModuleLoader__.load({
             display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0,
             height: '100%', overflowY: 'auto',
           } },
-            h('iframe', {
+            src ? h('iframe', {
               ref: frame, title: panel.label, src: src.href, referrerPolicy: 'no-referrer',
               style: { colorScheme, display: 'block', width: '100%', border: 0, minHeight: 0,
                 flex: visible ? '0 0 ' + height + 'px' : '1 1 auto' },
-            }),
+            }) : h('div', { role: portalFailed ? 'alert' : 'status', style: {
+              margin: 'auto', padding: 16, fontSize: 13, opacity: 0.7, textAlign: 'center',
+            } }, portalFailed ? '无法读取 VulnInsight 门户配置，请检查插件配置。' : '正在连接 VulnInsight 服务…'),
             chat && h(ProjectChat, { key: chat.requestId, chat, slot, runtime, remember: lastSession, visible }));
         }
         ctx.slots.inject('main', () => ctx.slots.register({

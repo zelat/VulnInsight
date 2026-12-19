@@ -93,6 +93,7 @@ const PROJECT_AI_SYSTEM_PROMPT = [
 export interface AppOptions {
   dbPath?: string;
   seed?: boolean;
+  isDshOwner?: (req: Request) => boolean;
   workspaceRoot?: string;
   aiService?: AiService;
   connectorRegistry?: ConnectorRegistry;
@@ -314,7 +315,10 @@ export function createApp(options: AppOptions = {}): AppContext {
     options.workspaceRoot ??
     resolve(serverDir, process.env.WORKSPACE_ROOT?.trim() || 'data/workspaces');
   const nowFn = options.now ?? (() => new Date());
-  if (options.seed !== false) {
+  if (options.isDshOwner && store.countUsers() === 0) {
+    // Keep the original project owner key without provisioning a login password.
+    store.createUser('admin', hashPassword(randomBytes(32).toString('hex')), true, nowFn().toISOString());
+  } else if (options.seed !== false) {
     seedInitialAdmin(store, nowFn());
   }
 
@@ -329,6 +333,14 @@ export function createApp(options: AppOptions = {}): AppContext {
   const app = express();
 
   app.disable('x-powered-by');
+  const isDshOwner = options.isDshOwner;
+  if (isDshOwner) {
+    app.use((req, res, next) => {
+      if (!isDshOwner(req)) return res.sendStatus(403);
+      next();
+    });
+    app.use('/api/auth', (_req, res) => res.sendStatus(404));
+  }
   app.use(express.json({ limit: '30mb' }));
 
   // ---- auth helpers ----
@@ -340,6 +352,11 @@ export function createApp(options: AppOptions = {}): AppContext {
   }
 
   const resolveAuth = (req: Request): AuthInfo | null => {
+    if (isDshOwner) {
+      const owner = store.findUserByUsername('admin');
+      if (!owner?.is_admin) return null;
+      return { user: { ...toUserDto(owner), username: 'DSH' }, viaBearer: false };
+    }
     const bearer = bearerOf(req);
     const cookies = parseCookies(req.headers.cookie);
     const cookie = cookies[SESSION_COOKIE];
@@ -1047,6 +1064,7 @@ export function createApp(options: AppOptions = {}): AppContext {
     }
     const data = readFileSync(target);
     const safeName = sanitizeFileName(fileName);
+    if (isDshOwner) res.setHeader('Content-Security-Policy', 'sandbox');
     const disposition = req.query.inline === '1' ? 'inline' : 'attachment';
     res.setHeader('Content-Type', mimeFor(safeName));
     res.setHeader(
@@ -1640,8 +1658,8 @@ export function createApp(options: AppOptions = {}): AppContext {
     res.json({ project: projectDto(row, toUtcDate(now)) });
   };
 
-  app.get('/api/admin/projects/remind', requireAdminBearer, remindHandler);
-  app.post('/api/admin/projects/remind', requireAdminBearer, remindHandler);
+  app.get('/api/admin/projects/remind', isDshOwner ? requireAdmin : requireAdminBearer, remindHandler);
+  app.post('/api/admin/projects/remind', isDshOwner ? requireAdmin : requireAdminBearer, remindHandler);
 
   const settingsHandler: RequestHandler = async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');

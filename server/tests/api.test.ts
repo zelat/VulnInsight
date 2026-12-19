@@ -15,11 +15,12 @@ interface Harness {
   close: () => Promise<void>;
 }
 
-async function startHarness(): Promise<Harness> {
+async function startHarness(isDshOwner?: () => boolean): Promise<Harness> {
   const workspaceRoot = mkdtempSync(join(tmpdir(), 'vulnsight-test-'));
   const ctx = createApp({
     dbPath: ':memory:',
     seed: true,
+    isDshOwner,
     workspaceRoot,
     now: () => FIXED_NOW,
   });
@@ -36,6 +37,26 @@ async function startHarness(): Promise<Harness> {
     },
   };
 }
+
+test('DSH owner sessions gate projects without portal credentials', async t => {
+  let admitted = false;
+  const harness = await startHarness(() => admitted);
+  t.after(harness.close);
+  const url = harness.baseUrl + '/api/';
+  const me = () => fetch(url + 'user/me', { headers: { Authorization: 'Bearer stale' } });
+  assert.equal((await me()).status, 403);
+  admitted = true;
+  const response = await me();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('set-cookie'), null);
+  assert.equal((await response.json()).user.username, 'DSH');
+  assert.equal((await fetch(url + 'admin/projects/dashboard?range=30')).status, 200);
+  for (const action of ['login', 'register', 'logout']) {
+    assert.equal((await fetch(url + 'auth/' + action, { method: 'POST' })).status, 404);
+  }
+  admitted = false;
+  assert.equal((await fetch(url + 'user/projects')).status, 403);
+});
 
 async function login(baseUrl: string, username: string, password: string) {
   const response = await fetch(`${baseUrl}/api/auth/login`, {

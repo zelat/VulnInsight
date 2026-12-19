@@ -17,6 +17,9 @@ import type {
   UserDto,
 } from './types';
 
+export const dshPortal = window.location.pathname.startsWith('/vulninsight/portal/');
+const apiBase = dshPortal ? '/vulninsight/portal' : '';
+
 const TOKEN_KEY = 'vulnsight_token';
 
 export class ApiError extends Error {
@@ -48,6 +51,7 @@ export function setToken(token: string | null): void {
 }
 
 function authHeaders(): Record<string, string> {
+  if (dshPortal) return {};
   const token = getToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
@@ -78,7 +82,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   let response: Response;
   try {
-    response = await fetch(path, { ...init, headers, credentials: 'same-origin' });
+    response = await fetch(apiBase + path, { ...init, headers, credentials: 'same-origin' });
   } catch {
     throw new ApiError('网络异常，无法连接服务器', 0);
   }
@@ -299,7 +303,7 @@ export async function fetchArtifactBlob(
   if (inline) query.set('inline', '1');
   let response: Response;
   try {
-    response = await fetch(`/api/user/projects/artifacts/download?${query.toString()}`, {
+    response = await fetch(apiBase + `/api/user/projects/artifacts/download?${query.toString()}`, {
       method: 'GET',
       credentials: 'same-origin',
       headers: authHeaders(),
@@ -373,7 +377,7 @@ async function streamSseChat(
 ): Promise<ChatStreamResult> {
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(apiBase + path, {
       method: 'POST',
       credentials: 'same-origin',
       headers: {

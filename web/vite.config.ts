@@ -9,6 +9,7 @@ config({ path: [resolve(import.meta.dirname, '../server/.env'), resolve(import.m
 const port = Number(process.env.PORT || env.PORT || 8787);
 
 export default defineConfig({
+  base: './',
   plugins: [react(), tailwindcss()],
   server: {
     host: '127.0.0.1',
