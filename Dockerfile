@@ -11,7 +11,8 @@ RUN npm run build
 
 FROM node:24-alpine
 ENV NODE_ENV=production
-RUN apk add --no-cache bash git tzdata
+RUN apk add --no-cache bash git tzdata \
+  && npm install -g pnpm@10.34.10
 WORKDIR /app
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
