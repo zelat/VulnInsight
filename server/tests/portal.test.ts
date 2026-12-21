@@ -412,7 +412,7 @@ test('project workspace resources are isolated per owner and project AI reports 
   }
 });
 
-test('project context follows version and environment changes and includes only the explicit SSH credentials', async t => {
+test('project context follows version and environment changes and excludes SSH credentials', async t => {
   const { baseUrl, ctx, close } = await startHarness();
   t.after(close);
   const token = await login(baseUrl, 'admin', 'Admin@12345');
@@ -442,12 +442,21 @@ test('project context follows version and environment changes and includes only 
   assert.equal((await post('projects/ai-version', { projectId, versionId: 'invalid' })).status, 404);
   assert.equal((await post('projects/ai-version', choice)).status, 200);
   assert.equal(parse(read(cwd)).currentVersion.id, first);
+  const binding = { ...choice, sessionId: 'first-session' };
+  assert.equal((await post('projects/version-sessions', binding, other)).status, 404);
+  assert.deepEqual(await (await post('projects/version-sessions', binding)).json(), { ids: ['first-session'] });
+  assert.equal((await post('projects/version-sessions', { ...binding, versionId: second })).status, 409);
+  const secondBinding = { projectId, versionId: second, sessionId: 'second-session' };
+  assert.equal((await post('projects/version-sessions', secondBinding)).status, 200);
+  assert.equal(parse(read(cwd, 'first-session')).currentVersion.id, first);
+  assert.equal(parse(read(cwd, 'second-session')).currentVersion.id, second);
+  assert.deepEqual(await (await post('projects/version-sessions', choice)).json(), { ids: ['first-session'] });
   const initial = parse(read(cwd)).project.testEnv;
   assert.equal(initial.ip, '192.0.2.10');
   assert.equal(initial.url, 'https://192.0.2.10:8443/docs');
-  assert.equal(initial.sshUsername, 'qa-user');
-  assert.equal(initial.sshPassword, password);
-  assert.doesNotMatch(read(cwd), /SECRET/);
+  assert.equal(initial.sshUsername, undefined);
+  assert.equal(initial.sshPassword, undefined);
+  assert.doesNotMatch(read(cwd), /SECRET|qa-user|sshPassword|sshUsername/);
 
   const status = ctx.ai.status();
   ctx.ai.status = () => ({ ...status, configured: true });
@@ -467,13 +476,13 @@ test('project context follows version and environment changes and includes only 
   writeFileSync(join(cwd, 'versions', first, 'reports', 'notes.md'), 'private file body');
   assert.equal((await post('ai/chat', { ...request, sessionId })).status, 200);
   assert.equal(parse(prompts[0]!).project.description, '第一版');
-  assert.equal(parse(prompts[0]!).project.testEnv.sshPassword, password);
+  assert.equal(parse(prompts[0]!).project.testEnv.sshPassword, undefined);
   for (const text of [read(cwd), prompts[1]!]) {
     assert.equal(parse(text).project.description, '更新后的内容');
     const env = parse(text).project.testEnv;
     assert.equal(env.ip, '2001:db8::2');
-    assert.equal(env.sshUsername, 'updated-user');
-    assert.equal(env.sshPassword, 'new-test-password');
+    assert.equal(env.sshUsername, undefined);
+    assert.equal(env.sshPassword, undefined);
     assert.equal(parse(text).artifacts.reports[0].name, 'notes.md');
     assert.doesNotMatch(text, /SECRET|private file body/);
   }
@@ -481,7 +490,7 @@ test('project context follows version and environment changes and includes only 
   const domain = parse(read(cwd)).project.testEnv;
   assert.equal(domain.host, 'test.example.invalid');
   assert.equal(domain.ip, '');
-  assert.equal(domain.sshPassword, '');
+  assert.equal(domain.sshPassword, undefined);
   assert.equal((await post('projects/ai-version', { projectId, versionId: second })).status, 200);
   assert.equal(parse(read(cwd)).artifacts.reports.length, 0);
   assert.equal((await post('projects/versions/delete', { projectId, versionId: second })).status, 200);
@@ -896,7 +905,9 @@ test('version workflow returns native prompt and supports start, pause, resume a
     assert.equal(started.workflow.sessionId, undefined);
     assert.equal(chatCalls.length, 0, '启动仅返回上下文 prompt，不应由服务端直接调用 AI');
     assert.match(started.prompt, /^\/goal /);
-    assert.match(started.prompt, /vuln-patch-mg/);
+    assert.ok(started.prompt.startsWith(`/goal [VulnInsight ${projectId}/${versionId}] `));
+    assert.match(started.prompt, /整理已有报告/);
+    assert.doesNotMatch(started.prompt, /sshPassword|sshUsername/);
     assert.ok(started.prompt.includes(`版本「${versionNumber}」`));
     assert.match(started.prompt, /漏洞处理流程任务/);
     assert.match(started.prompt, /项目资料/);

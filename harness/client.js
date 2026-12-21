@@ -38,7 +38,7 @@ window.__ModuleLoader__.load({
         },
           h('strong', { style: { fontSize: 18, fontWeight: 600 } }, '开始项目对话'),
           h('p', { style: { margin: '8px 0 0', fontSize: 13, lineHeight: 1.6, opacity: 0.7 } },
-            '项目资料和已配置的测试环境账号、密码将发送给模型，并写入会话历史。')),
+            '项目快照不包含 SSH 凭据字段。请勿在对话中填写密码。')),
         renderSlot('conversation.session', { view: 'chat' }));
     }
 
@@ -51,72 +51,160 @@ window.__ModuleLoader__.load({
     }
 
     function apply(ctx) {
-      // A new project can be registered on demand before the DSH client
-      // receives its workspace stream update. Never fall back to the last cwd.
-      async function openProject(projectId, lastSession, signal) {
+      // The iframe owns portal authentication on the dedicated DSH profile.
+      function sessionBridge(frame, origin, request, signal) {
+        return sessionId => new Promise((resolve, reject) => {
+          signal.throwIfAborted();
+          const channel = new MessageChannel();
+          const timeout = setTimeout(fail, 10000);
+          function close() {
+            clearTimeout(timeout);
+            signal.removeEventListener('abort', fail);
+            channel.port1.close();
+          }
+          function fail() {
+            close();
+            reject(new Error('无法绑定版本会话'));
+          }
+          signal.addEventListener('abort', fail, { once: true });
+          channel.port1.onmessage = ({ data }) => {
+            if (!Array.isArray(data?.ids)) return fail();
+            close();
+            resolve(data.ids);
+          };
+          frame.postMessage({
+            type: 'vulninsight:version-sessions', requestId: request.requestId,
+            projectId: request.projectId, versionId: request.versionId, sessionId,
+          }, origin, [channel.port2]);
+        });
+      }
+
+      async function openProject(projectId, versionId, bindSessions, signal) {
         const projects = await projectWorkspaces(signal);
         const target = projects.find(project => project.projectId === projectId);
         if (!target) throw new Error('项目目录不可用');
+        const chat = { projectId, versionId, bindSessions, workspaceId: target.workspaceId };
+        const ids = versionId ? await bindSessions() : [];
         while (!signal.aborted) {
           const registry = ctx.workspaces.list.getSnapshot();
           const sessions = ctx.sessions.list.getSnapshot();
           const workspace = registry.items.find(item => item.workspaceId === target.workspaceId);
           if (workspace && registry.phase === 'ready' && sessions.phase === 'ready') {
             const rows = conversations(workspace, registry, sessions);
-            const recent = rows.find(row => row.id === lastSession) ?? rows.find(row => !row.blank) ?? rows[0];
-            const id = recent?.id ?? await ctx.uiWorkspace.connectWorkspace(workspace.workspaceId);
+            if (!versionId) {
+              const id = rows[0]?.id ?? await ctx.uiWorkspace.connectWorkspace(workspace.workspaceId);
+              return { ...chat, id, ids: null };
+            }
+            // The first live session is reserved for workflow commands. Never
+            // borrow a workspace blank, even when another version has no messages.
+            const existing = ids.find(id => rows.some(row => row.id === id));
+            if (existing) return { ...chat, id: existing, ids };
+            const id = await ctx.sessions.create({ workspaceId: workspace.workspaceId });
             signal.throwIfAborted();
-            return { workspaceId: workspace.workspaceId, id };
+            const bound = await bindSessions(id);
+            return { ...chat, id: bound.find(item => !ids.includes(item)) ?? id, ids: bound };
           }
           await new Promise(resolve => setTimeout(resolve, 100));
         }
         signal.throwIfAborted();
       }
 
-      async function submitNativePrompt(getSessionId, prompt) {
-        const deadline = Date.now() + 6000;
-        const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-        let sessionId = getSessionId();
-        while (!sessionId && Date.now() < deadline) {
-          await delay(25);
-          sessionId = getSessionId();
+      function goalCommand(data, goal) {
+        const { projectId, versionId, purpose, prompt } = data;
+        const marker = '[VulnInsight ' + projectId + '/' + versionId + ']';
+        const current = goal && goal.phase !== 'complete';
+        if (current && !goal.objective.startsWith(marker + ' ')) {
+          throw new Error('当前会话的目标不属于此版本，请在 AI 协作中切换到对应会话或新建对话。');
         }
-        if (!sessionId) throw new Error('原生对话框尚未就绪');
-        const conversation = ctx.conversation;
-        const input = conversation?.input;
-        if (!input) throw new Error('原生对话框输入服务不可用');
-        let shell = null;
-        while (!shell && Date.now() < deadline) {
-          if (ctx.sessions.binding(sessionId)) {
-            try {
-              shell = typeof input.shell === 'function'
-                ? input.shell(sessionId)
-                : input.for(ctx.sessions.scope(sessionId));
-            } catch {
-              shell = null;
-            }
-          }
-          if (!shell) await delay(25);
-        }
-        if (!shell) throw new Error('原生对话框输入框尚未就绪');
-        shell.setDraft(prompt);
-        shell.submit('queue', 'click');
+        if (purpose === 'pause') return current && goal.phase !== 'paused' ? '/goal pause' : null;
+        if (current) return '/goal resume';
+        if (!prompt.startsWith('/goal ' + marker + ' ')) throw new Error('版本任务缺失，请刷新后重试。');
+        return prompt;
       }
 
-      function ProjectChat({ chat, slot, runtime, remember, activeSession, visible }) {
+      async function submitNativePrompt(activeSession, data, signal, expectedId) {
+        const deadline = Date.now() + 8000;
+        const input = ctx.conversation?.input;
+        if (!input) throw new Error('原生对话框输入服务不可用');
+        const delay = () => new Promise(resolve => setTimeout(resolve, 50));
+        while (Date.now() < deadline) {
+          signal.throwIfAborted();
+          const id = activeSession.current;
+          const binding = id === expectedId && ctx.sessions.binding(id);
+          if (!binding) { await delay(); continue; }
+          const face = binding.session.projections.faceOf('goal');
+          const state = face.getSnapshot();
+          // undefined means the initial projection has not arrived. null means no goal.
+          if (state === undefined && !binding.session.getSnapshot().blank) { await delay(); continue; }
+          const command = goalCommand(data, state?.goal);
+          if (!command) return;
+          const shell = input.shell ? input.shell(id) : input.for(ctx.sessions.scope(id));
+          if (!shell) { await delay(); continue; }
+          shell.setDraft(command);
+          shell.submit('queue', 'click');
+          while (Date.now() < deadline) {
+            await delay();
+            signal.throwIfAborted();
+            const next = face.getSnapshot()?.goal;
+            if (data.purpose === 'pause') {
+              if (!next || next.phase === 'paused') return;
+            } else if (next && next.objective.startsWith('[VulnInsight ' + data.projectId + '/' + data.versionId + '] ') &&
+                       (next.phase === 'active' || next.phase === 'complete')) return;
+          }
+          throw new Error('DSH 未确认目标状态，请检查 AI 协作中的模型配置和会话提示。');
+        }
+        throw new Error('原生对话框尚未就绪');
+      }
+
+      function versionTitle(chat, ids, id) {
+        const role = id === chat.id ? '版本流程' : 'AI 协作 ' + (ids.filter(item => item !== chat.id).indexOf(id) + 1);
+        return [chat.versionNumber, role, chat.projectName].filter(Boolean).join(' · ');
+      }
+
+      const renaming = new Map();
+      async function syncTitle(id, title) {
+        if (renaming.has(id)) return renaming.get(id);
+        const task = ctx.sessions.using(id, { source: 'workspaceOperation' }, async reference => {
+          const current = ctx.sessions.list.getSnapshot().byId[id];
+          if (!current || current.title === title) return;
+          const key = 'vulninsight.title.' + id;
+          // Keep any explicit DSH user rename, including on a later version edit.
+          if (current.title && current.title !== localStorage.getItem(key)) return;
+          const result = await reference.binding.session.rename(title);
+          if (!result.ok) throw new Error(result.error.message);
+          localStorage.setItem(key, result.value?.title || title);
+        });
+        renaming.set(id, task);
+        try { await task; } finally { renaming.delete(id); }
+      }
+
+      function ProjectChat({ chat, slot, runtime, activeSession, visible }) {
         const { useWorkspaces, useSessions, SessionProvider, renderSlot } = runtime;
         const registry = useWorkspaces(state => state);
         const sessions = useSessions(state => state);
         const workspace = registry.items.find(item => item.workspaceId === chat.workspaceId);
         const rows = workspace ? conversations(workspace, registry, sessions) : [];
+        const [ids, setIds] = useState(chat.ids);
         const [id, setId] = useState(chat.id);
         const [reference, setReference] = useState(null);
+        const [titleFailed, setTitleFailed] = useState(false);
+        const available = ids?.filter(item => rows.some(row => row.id === item)).join(',') || '';
+        useEffect(() => {
+          if (!ids || !available || !chat.versionNumber) return;
+          let mounted = true;
+          setTitleFailed(false);
+          for (const item of available.split(',')) {
+            syncTitle(item, versionTitle(chat, ids, item)).catch(() => {
+              if (mounted) setTitleFailed(true);
+            });
+          }
+          return () => { mounted = false; };
+        }, [available, ids, chat]);
         const [creating, setCreating] = useState(false);
         const [failed, setFailed] = useState(false);
         useEffect(() => {
           const session = ctx.sessions.retain(id, { source: 'vulninsight', facets: { conversation: true } });
           setReference({ id, session });
-          remember.current = id;
           activeSession.current = id;
           return () => {
             if (activeSession.current === id) activeSession.current = null;
@@ -127,7 +215,9 @@ window.__ModuleLoader__.load({
           setCreating(true);
           setFailed(false);
           try {
-            setId(await ctx.uiWorkspace.connectWorkspace(chat.workspaceId));
+            const next = await ctx.sessions.create({ workspaceId: chat.workspaceId });
+            if (chat.versionId) setIds(await chat.bindSessions(next));
+            setId(next);
           } catch {
             setFailed(true);
           } finally {
@@ -147,13 +237,14 @@ window.__ModuleLoader__.load({
               'aria-label': 'AI 协作会话', value: id, title: '切换项目会话', disabled: creating,
               style: { ...control, minWidth: 0, maxWidth: 300, textOverflow: 'ellipsis' },
               onChange: event => { setId(event.target.value); setFailed(false); },
-            }, rows.filter(row => !row.blank || row.id === id).map(row =>
+            }, rows.filter(row => ids ? ids.includes(row.id) : !row.blank || row.id === id).map(row =>
               h('option', { key: row.id, value: row.id, disabled: row.id === id },
-                row.title || (row.blank ? '新对话' : row.displayTitle)))),
+                row.title || (ids ? versionTitle(chat, ids, row.id) : row.blank ? '新对话' : row.displayTitle)))),
             h('button', {
               type: 'button', 'aria-label': '新建项目对话', disabled: creating,
               style: { ...control, whiteSpace: 'nowrap' }, onClick: newSession,
             }, '＋ 新建对话'),
+            titleFailed && h('span', { role: 'alert' }, 'DSH 会话名称同步失败'),
             failed && h('span', { role: 'alert' }, '新建失败，请重试')),
           reference?.id === id && h(SessionProvider, { key: id, session: reference.session },
             renderSlot(slot, {})));
@@ -206,7 +297,6 @@ window.__ModuleLoader__.load({
           src.searchParams.set('projectChat', 'native');
           src.hash = '/' + panel.route;
           const frame = useRef(null);
-          const lastSession = useRef(null);
           const activeSession = useRef(null);
           const [chat, setChat] = useState(null);
           const [height, setHeight] = useState(0);
@@ -227,39 +317,45 @@ window.__ModuleLoader__.load({
               if (data.type === 'vulninsight:open-chat') {
                 close();
                 const request = new AbortController();
-                pending = { request, requestId: data.requestId };
+                const versionId = data.versionId || '';
+                pending = { request, requestId: data.requestId, projectId: data.projectId, versionId, sent: new Set() };
                 const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12000)]);
                 const reply = type => event.source.postMessage({
                   type, projectId: data.projectId, requestId: data.requestId,
                 }, src.origin);
-                openProject(data.projectId, lastSession.current, signal).then(target => {
+                openProject(data.projectId, versionId, sessionBridge(event.source, src.origin, data, request.signal), signal).then(target => {
                   if (request.signal.aborted) return;
+                  target.versionNumber = data.versionNumber;
+                  target.projectName = data.projectName;
+                  pending.target = target;
                   setChat({ ...target, requestId: data.requestId });
                   reply('vulninsight:chat-ready');
                 }).catch(() => {
                   if (!request.signal.aborted) reply('vulninsight:chat-error');
                 });
-              } else if (pending?.requestId === data.requestId) {
+              } else if (pending?.requestId === data.requestId && pending.projectId === data.projectId) {
+                if (data.type === 'vulninsight:submit-prompt') {
+                  if (!pending.target || !pending.versionId || pending.versionId !== data.versionId) return;
+                  const { promptId, prompt, projectId, requestId } = data;
+                  if (typeof promptId !== 'string' || typeof prompt !== 'string' || !prompt.startsWith('/goal ') ||
+                      pending.sent.has(promptId)) return;
+                  pending.sent.add(promptId);
+                  const { signal } = pending.request;
+                  const reply = (type, error) => {
+                    if (!signal.aborted) event.source.postMessage({ type, projectId, requestId, promptId, error }, src.origin);
+                  };
+                  if (activeSession.current && activeSession.current !== pending.target.id) {
+                    activeSession.current = null;
+                    setChat({ ...pending.target, requestId, reset: promptId });
+                  }
+                  submitNativePrompt(activeSession, data, signal, pending.target.id).then(
+                    () => reply('vulninsight:prompt-submitted'),
+                    error => reply('vulninsight:prompt-error', error.message),
+                  );
+                }
                 if (data.type === 'vulninsight:cancel-chat') close();
                 if (data.type === 'vulninsight:chat-layout' && Number.isFinite(data.height)) {
                   setHeight(Math.max(0, data.height));
-                }
-                if (data.type === 'vulninsight:submit-prompt') {
-                  if (typeof data.prompt !== 'string' || typeof data.promptId !== 'string') return;
-                  const source = event.source;
-                  const reply = (type, extra = {}) => source.postMessage({
-                    type,
-                    projectId: data.projectId,
-                    requestId: data.requestId,
-                    promptId: data.promptId,
-                    ...extra,
-                  }, src.origin);
-                  submitNativePrompt(() => activeSession.current, data.prompt).then(
-                    () => reply('vulninsight:prompt-submitted'),
-                    error => reply('vulninsight:prompt-error', {
-                      error: error instanceof Error ? error.message : String(error),
-                    }),
-                  );
                 }
               }
             }
@@ -285,7 +381,7 @@ window.__ModuleLoader__.load({
                 flex: visible ? '0 0 ' + height + 'px' : '1 1 auto' },
             }),
             chat && h(ProjectChat, {
-              key: chat.requestId, chat, slot, runtime, remember: lastSession,
+              key: chat.reset || chat.requestId, chat, slot, runtime,
               activeSession, visible,
             }));
         }

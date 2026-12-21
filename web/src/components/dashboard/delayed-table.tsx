@@ -9,18 +9,16 @@ import {
   Inbox,
   RotateCw,
   Search,
-  X,
 } from 'lucide-react';
 import { Button } from '../ui/button';
 import { EmptyState } from '../ui/card';
 import { Input, Select } from '../ui/input';
 import {
-  LIFECYCLE_LABELS,
   delayedProjectsCsv,
   downloadCsv,
   teamOf,
 } from '../../lib/dashboard';
-import type { LifecycleStatus, ProjectDto } from '../../lib/types';
+import type { ProjectDto } from '../../lib/types';
 import { formatShortDateTime, todayUtcYmd } from '../../lib/utils';
 
 type SortKey = 'name' | 'team' | 'owner' | 'planDueAt' | 'delayDays';
@@ -28,8 +26,6 @@ type SortDir = 'asc' | 'desc';
 
 interface DelayedTableProps {
   projects: ProjectDto[];
-  statusFilter: LifecycleStatus | null;
-  onClearStatusFilter: () => void;
   teamFilter: string;
   onTeamFilterChange: (team: string) => void;
   remindingIds: Set<string>;
@@ -47,8 +43,6 @@ const SORT_ICONS = {
 
 export function DelayedTable({
   projects,
-  statusFilter,
-  onClearStatusFilter,
   teamFilter,
   onTeamFilterChange,
   remindingIds,
@@ -71,7 +65,6 @@ export function DelayedTable({
   const rows = useMemo(() => {
     const keyword = search.trim().toLowerCase();
     const filtered = projects.filter((project) => {
-      if (statusFilter && project.lifecycleStatus !== statusFilter) return false;
       if (teamFilter && teamOf(project) !== teamFilter) return false;
       if (!keyword) return true;
       const haystack = [
@@ -97,11 +90,11 @@ export function DelayedTable({
       if (result === 0) result = a.name.localeCompare(b.name, 'zh-CN');
       return result * factor;
     });
-  }, [projects, statusFilter, teamFilter, search, sortKey, sortDir]);
+  }, [projects, teamFilter, search, sortKey, sortDir]);
 
   useEffect(() => {
     setPage(1);
-  }, [search, statusFilter, teamFilter, sortKey, sortDir]);
+  }, [search, teamFilter, sortKey, sortDir]);
 
   const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -120,11 +113,10 @@ export function DelayedTable({
     downloadCsv(`延期项目_${todayUtcYmd()}.csv`, delayedProjectsCsv(rows));
   };
 
-  const hasFilters = Boolean(search.trim() || teamFilter || statusFilter);
+  const hasFilters = Boolean(search.trim() || teamFilter);
   const resetFilters = () => {
     setSearch('');
     onTeamFilterChange('');
-    onClearStatusFilter();
   };
 
   const renderSortHeader = (key: SortKey, label: string, className?: string) => {
@@ -151,10 +143,10 @@ export function DelayedTable({
   };
 
   return (
-    <div>
-      <div className="mb-3 flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative w-full sm:w-64">
+    <div className="@container">
+      <div className="mb-3 flex flex-col gap-2.5 @[640px]:flex-row @[640px]:items-center @[640px]:justify-between">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="relative w-full @[460px]:w-64">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={search}
@@ -167,24 +159,20 @@ export function DelayedTable({
           <Select
             value={teamFilter}
             onChange={(event) => onTeamFilterChange(event.target.value)}
-            className="h-8 w-36 text-xs"
+            className="h-8 max-w-40 text-xs"
             aria-label="按产品负责人筛选"
           >
             <option value="">全部产品负责人</option>
+            {teamFilter && !teams.includes(teamFilter) && <option value={teamFilter}>{teamFilter}</option>}
             {teams.map((team) => (
               <option key={team} value={team}>
                 {team}
               </option>
             ))}
           </Select>
-          {statusFilter && (
-            <button
-              type="button"
-              onClick={onClearStatusFilter}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-primary/25 bg-primary/10 px-2.5 text-xs font-medium text-primary transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-            >
-              状态：{LIFECYCLE_LABELS[statusFilter]}
-              <X className="h-3 w-3" />
+          {hasFilters && (
+            <button type="button" onClick={resetFilters} className="text-xs text-primary hover:underline">
+              清除筛选
             </button>
           )}
         </div>
@@ -193,7 +181,7 @@ export function DelayedTable({
           size="sm"
           onClick={handleExport}
           disabled={rows.length === 0}
-          className="h-8 self-start lg:self-auto"
+          className="h-8 self-start @[640px]:self-auto"
         >
           <Download className="h-3.5 w-3.5" />
           导出 CSV
@@ -209,26 +197,31 @@ export function DelayedTable({
       ) : rows.length === 0 ? (
         <EmptyState
           title="没有匹配筛选条件的延期项目"
-          description="可以调整搜索关键词、产品负责人或清除状态筛选后重试。"
+          description="可以调整搜索关键词或产品负责人筛选后重试。"
           icon={<Inbox className="h-6 w-6" />}
-          action={
-            hasFilters ? (
-              <Button variant="outline" size="sm" onClick={resetFilters}>
-                清除筛选
-              </Button>
-            ) : undefined
-          }
         />
       ) : (
         <>
+          <div className="mb-2 flex items-center gap-2 text-xs @[980px]:hidden">
+            <Select aria-label="排序字段" value={sortKey} onChange={(event) => toggleSort(event.target.value as SortKey)}>
+              <option value="delayDays">延期天数</option>
+              <option value="planDueAt">计划完成</option>
+              <option value="name">项目名称</option>
+              <option value="team">产品负责人</option>
+              <option value="owner">运维负责人</option>
+            </Select>
+            <Button variant="outline" size="sm" onClick={() => toggleSort(sortKey)}>
+              {sortDir === 'desc' ? '降序' : '升序'}
+            </Button>
+          </div>
           <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="w-full min-w-[1040px] border-collapse text-sm">
-              <thead className="bg-muted/50 text-xs text-muted-foreground">
+            <table className="w-full border-collapse text-sm @max-[980px]:block @max-[980px]:[&_tbody]:block @max-[980px]:[&_td]:p-0">
+              <thead className="@max-[980px]:hidden bg-muted/50 text-xs text-muted-foreground">
                 <tr>
-                  {renderSortHeader('name', '项目名称', 'min-w-[220px]')}
+                  {renderSortHeader('name', '项目名称', 'min-w-[170px]')}
                   {renderSortHeader('team', '产品负责人')}
                   {renderSortHeader('owner', '运维负责人')}
-                  {renderSortHeader('planDueAt', '计划完成时间')}
+                  {renderSortHeader('planDueAt', '计划完成')}
                   {renderSortHeader('delayDays', '延期天数')}
                   <th scope="col" className="px-3 py-2.5 text-left font-medium">
                     最近催办
@@ -247,39 +240,39 @@ export function DelayedTable({
                   return (
                     <tr
                       key={project.id}
-                      className="border-t border-border/70 transition-colors hover:bg-muted/30"
+                      className="@max-[980px]:grid @max-[980px]:grid-cols-[minmax(0,1fr)_minmax(5rem,auto)] @max-[980px]:items-center @max-[980px]:gap-2 @max-[980px]:p-3 border-t first:border-t-0 border-border/70 transition-colors hover:bg-muted/30"
                     >
-                      <td className="px-3 py-2.5 align-middle">
+                      <td className="@max-[980px]:min-w-0 px-3 py-2.5 align-middle">
                         <button
                           type="button"
                           onClick={() => onSelectProject(project)}
-                          className="max-w-[280px] truncate text-left font-medium text-foreground hover:text-primary hover:underline hover:underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                          className="max-w-full @[980px]:max-w-[220px] truncate text-left font-medium text-foreground hover:text-primary hover:underline hover:underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                           title={project.name}
                         >
                           {project.name}
                         </button>
-                        <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                        <div className="mt-0.5 max-w-48 truncate text-[11px] text-muted-foreground">
                           {productLine || '—'}
                         </div>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-[13px] text-muted-foreground">
+                      <td className="max-w-32 truncate whitespace-nowrap px-3 py-2.5 text-[13px] text-muted-foreground">
                         {teamOf(project)}
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-[13px]">
+                      <td className="max-w-32 truncate whitespace-nowrap px-3 py-2.5 text-[13px]">
                         {project.owner || '—'}
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs tabular-nums text-muted-foreground">
-                        {project.planDueAt || '—'}
+                      <td className="@max-[980px]:col-span-2 whitespace-nowrap px-3 py-2.5 font-mono text-xs tabular-nums text-muted-foreground">
+                        <span className="@[980px]:hidden">计划完成 </span>{project.planDueAt || '—'}
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5">
-                        <span className="font-mono text-xs font-medium tabular-nums text-amber-600 dark:text-amber-400">
+                      <td className="@max-[980px]:row-start-1 @max-[980px]:col-start-2 whitespace-nowrap px-3 py-2.5">
+                        <span className="rounded-md bg-amber-500/10 px-2 py-1 text-xs font-medium tabular-nums text-amber-700 dark:text-amber-400">
                           延期 {project.delayDays} 天
                         </span>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs tabular-nums text-muted-foreground">
-                        {formatShortDateTime(project.lastRemindedAt)}
+                      <td className="@max-[980px]:truncate whitespace-nowrap px-3 py-2.5 font-mono text-xs tabular-nums text-muted-foreground">
+                        <span className="@[980px]:hidden">最近催办 </span>{formatShortDateTime(project.lastRemindedAt)}
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                      <td className="@max-[980px]:row-start-4 @max-[980px]:col-start-2 whitespace-nowrap px-3 py-2.5 text-right">
                         <Button
                           variant="outline"
                           size="sm"

@@ -104,3 +104,62 @@ test('DSH sidebar entries open the matching project panels without forwarding ho
     assert.equal(embedded.hero, false);
   }
 });
+
+test('DSH recreates missing version goals and only controls the matching goal', () => {
+  // Expose the private command selector only in this VM, before registering any views.
+  const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8')
+    .replace('function apply(ctx) {', 'function apply(ctx) { return goalCommand;');
+  let select;
+  runInNewContext(source, {
+    window: { __ModuleLoader__: { load(module) {
+      select = module.factory(() => ({})).apply({});
+    } } },
+  });
+  const objective = '[VulnInsight project/version] review existing reports';
+  const prompt = '/goal ' + objective;
+  const request = { projectId: 'project', versionId: 'version', prompt, purpose: 'resume' };
+  assert.equal(select(request, null), prompt);
+  assert.equal(select(request, { objective, phase: 'paused' }), '/goal resume');
+  assert.equal(select({ ...request, purpose: 'start' }, null), prompt);
+  assert.equal(select({ ...request, purpose: 'pause' }, null), null);
+  assert.equal(select({ ...request, purpose: 'pause' }, { objective, phase: 'active' }), '/goal pause');
+  assert.throws(() => select(request, { objective: '[VulnInsight project/other] task', phase: 'paused' }), /不属于此版本/);
+  assert.throws(() => select({ ...request, prompt: '/goal resume' }, null), /版本任务缺失/);
+});
+
+test('Versions get distinct sessions even with a reusable blank in the workspace', async () => {
+  const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8')
+    .replace('function apply(ctx) {', 'function apply(ctx) { return openProject;');
+  const saved = new Map();
+  const items = [{ workspaceId: 'workspace', path: '/project', sessionIds: ['old'] }];
+  const byId = { old: { id: 'old', cwd: '/project', blank: true } };
+  const ctx = {
+    workspaces: { list: { getSnapshot: () => ({ items, archivedSessionIds: [], phase: 'ready' }) } },
+    sessions: {
+      list: { getSnapshot: () => ({ byId, phase: 'ready' }) },
+      create: async ({ workspaceId }) => {
+        assert.equal(workspaceId, 'workspace');
+        const id = randomUUID();
+        items[0].sessionIds.push(id);
+        byId[id] = { id, cwd: '/project', blank: true };
+        return id;
+      },
+    },
+  };
+  let open;
+  runInNewContext(source, {
+    window: { __ModuleLoader__: { load(module) { open = module.factory(() => ({})).apply(ctx); } } },
+    fetch: async () => ({ ok: true, json: () => [{ projectId: 'p', workspaceId: 'workspace' }] }),
+  });
+  const signal = new AbortController().signal;
+  const bind = versionId => async sessionId => {
+    if (sessionId) saved.set(versionId, [sessionId]);
+    return saved.get(versionId) ?? [];
+  };
+  const first = await open('p', 'v1', bind('v1'), signal);
+  const second = await open('p', 'v2', bind('v2'), signal);
+  assert.notEqual(first.id, 'old');
+  assert.notEqual(first.id, second.id);
+  assert.equal((await open('p', 'v1', bind('v1'), signal)).id, first.id);
+  assert.equal((await open('p', 'v2', bind('v2'), signal)).id, second.id);
+});

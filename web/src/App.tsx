@@ -1,7 +1,7 @@
 import { HarnessPage } from './pages/harness-page';
 import { useCallback, useEffect, useState } from 'react';
 import { Loader2, Moon, ShieldAlert, ShieldCheck, Sun } from 'lucide-react';
-import { ApiError, fetchMe, getToken, logout, setToken } from './lib/api';
+import { ApiError, dshPortal, fetchMe, getToken, logout, setToken } from './lib/api';
 import type { UserDto } from './lib/types';
 import { useTheme } from './hooks/useTheme';
 import { navigate, parseHash, useHashRoute } from './hooks/useHashRoute';
@@ -15,8 +15,8 @@ import { Button } from './components/ui/button';
 export default function App() {
   const route = useHashRoute();
   const params = new URLSearchParams(window.location.search);
-  const workbenchLogin = params.get('workbench') === '1';
-  const embedded = params.get('shell') === 'dsh';
+  const workbenchLogin = !dshPortal && params.get('workbench') === '1';
+  const embedded = dshPortal || params.get('shell') === 'dsh';
   const nativeChat = embedded && window.parent !== window && params.get('projectChat') === 'native';
   const { theme, toggleTheme } = useTheme(embedded);
   const [user, setUser] = useState<UserDto | null>(null);
@@ -33,7 +33,7 @@ export default function App() {
         const me = await fetchMe();
         if (alive) setUser(me);
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) setToken(null);
+        if (!dshPortal && err instanceof ApiError && err.status === 401) setToken(null);
       } finally {
         if (alive) setChecking(false);
       }
@@ -90,6 +90,7 @@ export default function App() {
   }
 
   if (!user) {
+    if (dshPortal) return <p role="alert">无法读取项目，请检查 DSH 会话和工作台所有者权限后刷新。</p>;
     return <LoginPage workbench={workbenchLogin} onSuccess={handleAuthenticated} />;
   }
 

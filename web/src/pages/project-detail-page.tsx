@@ -23,6 +23,7 @@ import {
   releaseProject,
   resumeVersionWorkflow,
   selectProjectAiVersion,
+  versionSessions,
   startVersionWorkflow,
   updateProductVersionStage,
 } from '../lib/api';
@@ -148,7 +149,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
   const project = detail?.project;
   const versionId = detail?.selectedVersionId ?? '';
   const selectedVersion = detail?.productVersions.find(v => v.id === versionId);
-  const versionBusy = refreshing || Boolean(stageBusy || releaseBusy || confirmBusy || workflowAction);
+  const versionBusy = refreshing || Boolean(nativePromptRequest || stageBusy || releaseBusy || confirmBusy || workflowAction);
 
   useEffect(() => {
     if (section !== '版本列表' || loading || versionBusy || versionDialog || confirm || releaseOpen) return;
@@ -207,7 +208,6 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
     if (!selectedVersion || workflowAction) return;
     const targetVersionId = selectedVersion.id;
     const versionNumber = selectedVersion.number;
-    const currentDetail = detail;
     setWorkflowAction(action);
     setNotice(null);
     try {
@@ -217,11 +217,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
           if (!current || current.selectedVersionId !== targetVersionId) return current;
           return { ...current, workflow: started.workflow };
         });
-        const prompt = started.prompt?.length
-          ? started.prompt
-          : currentDetail
-            ? buildFallbackWorkflowPrompt(currentDetail, selectedVersion)
-            : '';
+        const prompt = started.prompt;
         if (!prompt) throw new Error('未生成漏洞处理流程上下文 prompt');
         const requestId = crypto.randomUUID();
         setSection('AI 协作');
@@ -248,13 +244,13 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
         setNotice({ kind: 'success', text: `版本「${versionNumber}」的漏洞处理流程已暂停` });
         return;
       }
-      const workflow = await resumeVersionWorkflow(projectId, targetVersionId);
+      const { workflow, prompt } = await resumeVersionWorkflow(projectId, targetVersionId);
       setDetail(current => {
         if (!current || current.selectedVersionId !== targetVersionId) return current;
         return { ...current, workflow };
       });
       if (nativeChat) {
-        setNativePromptRequest({ id: crypto.randomUUID(), prompt: '/goal resume', purpose: 'resume' });
+        setNativePromptRequest({ id: crypto.randomUUID(), prompt, purpose: 'resume' });
       }
       setNotice({ kind: 'success', text: `版本「${versionNumber}」的漏洞处理流程已继续` });
     } catch (err) {
@@ -268,14 +264,21 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
   };
 
   const handleNativePromptResult = useCallback((result: { id: string; ok: boolean; error?: string }) => {
-    setNativePromptRequest(current => (current?.id === result.id ? null : current));
+    if (nativePromptRequest?.id !== result.id) return;
+    setNativePromptRequest(null);
     if (!result.ok) {
+      const id = detail?.selectedVersionId;
+      if (id && nativePromptRequest.purpose !== 'pause') {
+        void pauseVersionWorkflow(projectId, id).then(workflow => {
+          setDetail(current => current?.selectedVersionId === id ? { ...current, workflow } : current);
+        }).catch(() => void load(true, id));
+      }
       setNotice({
         kind: 'error',
         text: `向 AI 协作原生对话框发送内容失败：${result.error || '未知错误'}`,
       });
     }
-  }, []);
+  }, [nativePromptRequest, detail?.selectedVersionId, projectId, load]);
 
   useEffect(() => {
     if (nativeChat || !standalonePrompt || section !== 'AI 协作') return;
@@ -563,6 +566,18 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
           ))}
         </div>
         <div className="flex min-w-0 items-center justify-end gap-2 @min-[760px]:pb-1">
+          {nativeChat && section === 'AI 协作' && versionId && (
+            <label className="mr-auto flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+              <span className="shrink-0">版本</span>
+              <select aria-label="AI 协作版本" value={versionId} disabled={versionBusy}
+                className="h-8 min-w-0 max-w-56 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                onChange={event => selectVersion(event.target.value)}>
+                {detail.productVersions.map(version => (
+                  <option key={version.id} value={version.id}>{version.number}</option>
+                ))}
+              </select>
+            </label>
+          )}
           {!versionId && <span className="mr-auto text-xs text-muted-foreground">尚未创建版本</span>}
           <Button size="sm" variant={versionId ? 'outline' : 'default'} disabled={versionBusy}
             onClick={() => setVersionDialog('new')}>
@@ -572,7 +587,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
       </div>
 
       {section === '项目概览' && (
-        <ProjectOverview project={project} versionManager={versionManager}
+        <ProjectOverview detail={detail} versionManager={versionManager}
           onEditEnvironment={() => setEditing('environment')} />
       )}
 
@@ -582,7 +597,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
             <div className="space-y-2">
               <VersionWorkflow version={selectedVersion} busy={versionBusy || Boolean(flow)} stageBusy={stageBusy}
                 workflow={detail.workflow}
-                workflowBusy={workflowAction !== null || refreshing}
+                workflowBusy={workflowAction !== null || nativePromptRequest !== null || refreshing}
                 workflowAction={workflowAction}
                 onWorkflowAction={action => void handleWorkflowAction(action)}
                 onStageChange={stage => void handleStageChange(stage)} />
@@ -611,8 +626,11 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
           detail.workflow?.status === 'paused' ||
           nativePromptRequest !== null) && (
           <WorkbenchChat
+            key={projectId + '/' + versionId}
             projectId={projectId}
             versionId={versionId}
+            versionNumber={selectedVersion?.number ?? ''}
+            projectName={project.name}
             active={section === 'AI 协作'}
             dialogOpen={Boolean(versionDialog || editing || releaseOpen || confirm)}
             promptRequest={nativePromptRequest}
@@ -711,6 +729,8 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
 function WorkbenchChat({
   projectId,
   versionId,
+  versionNumber,
+  projectName,
   active,
   dialogOpen,
   promptRequest,
@@ -718,6 +738,8 @@ function WorkbenchChat({
 }: {
   projectId: string;
   versionId: string;
+  versionNumber: string;
+  projectName: string;
   active: boolean;
   dialogOpen: boolean;
   promptRequest: { id: string; prompt: string; purpose: 'start' | 'pause' | 'resume' } | null;
@@ -742,6 +764,14 @@ function WorkbenchChat({
       if (event.origin !== origin || event.source !== window.parent ||
           event.data?.projectId !== projectId) return;
       if (event.data?.requestId === requestId) {
+        if (event.data.type === 'vulninsight:version-sessions' && event.data.versionId === versionId) {
+          const port = event.ports[0];
+          if (!port || !versionId) return;
+          void versionSessions(projectId, versionId, event.data.sessionId, request.signal)
+            .then(result => port.postMessage(result), () => port.postMessage(null))
+            .finally(() => port.close());
+          return;
+        }
         if (event.data.type === 'vulninsight:chat-ready') {
           window.clearTimeout(timeout);
           setReady(requestId);
@@ -762,7 +792,7 @@ function WorkbenchChat({
     window.addEventListener('message', onMessage);
     selectProjectAiVersion(projectId, versionId, request.signal).then(() => {
       if (!request.signal.aborted) {
-        window.parent.postMessage({ type: 'vulninsight:open-chat', projectId, requestId }, origin);
+        window.parent.postMessage({ type: 'vulninsight:open-chat', projectId, versionId, versionNumber, projectName, requestId }, origin);
       }
     }).catch(() => {
       if (!request.signal.aborted) setFailed(true);
@@ -773,7 +803,7 @@ function WorkbenchChat({
       window.removeEventListener('message', onMessage);
       window.parent.postMessage({ type: 'vulninsight:cancel-chat', projectId, requestId }, origin);
     };
-  }, [projectId, versionId, origin, failed]);
+  }, [projectId, versionId, versionNumber, projectName, origin, failed]);
 
   useEffect(() => {
     if (!failed || !promptRequest) return;
@@ -790,12 +820,13 @@ function WorkbenchChat({
     window.parent.postMessage({
       type: 'vulninsight:submit-prompt',
       projectId,
+      versionId,
       requestId: ready,
       promptId: promptRequest.id,
       prompt: promptRequest.prompt,
       purpose: promptRequest.purpose,
     }, origin);
-  }, [ready, promptRequest, projectId, origin]);
+  }, [ready, promptRequest, projectId, versionId, origin]);
 
   useEffect(() => {
     const detail = anchor.current?.parentElement;
@@ -822,38 +853,6 @@ function WorkbenchChat({
       </> : <><Loader2 className="size-4 animate-spin" />正在打开项目对话…</>}
     </div>
   );
-}
-
-function buildFallbackWorkflowPrompt(detail: ProjectDetailDto, version: ProductVersionDto): string {
-  const instruction =
-    `请使用 vuln-patch-mg skill，针对当前版本「${version.number}」执行完整的漏洞处理流程：` +
-    '漏洞扫描、漏洞分析报告、补丁制作、补丁安装、漏洞复扫与交付验证，并持续同步当前操作、漏洞信息、处理进度和产出文件。';
-  const context = {
-    project: detail.project,
-    currentVersion: version,
-    artifacts: detail.artifacts,
-    scans: detail.scans,
-    patchLinks: detail.patchLinks,
-    history: detail.versionSummaries ?? [],
-    versions: detail.versions,
-    workflow: detail.workflow,
-  };
-  return [
-    '/goal 你是 VulnInsight 的漏洞处理流程执行助手，请使用简体中文持续汇报进度。',
-    '请读取并调用 vuln-patch-mg skill（workspace.patchSkillDir/SKILL.md），严格针对当前项目版本执行漏洞处理流程。',
-    '所有操作限定在项目工作区与当前版本目录内，保护账号凭据；遇到需要人工确认、权限不足或无法继续的情况时明确说明原因。',
-    '',
-    instruction,
-    '',
-    '【项目资料】',
-    'VulnInsight 当前项目资料（只读快照，可能随时间更新；以最新工具查询结果为准）：',
-    '```json',
-    JSON.stringify(context, null, 2),
-    '```',
-    '',
-    '【漏洞处理流程任务】',
-    instruction,
-  ].join('\n');
 }
 
 function ReleaseDialog({

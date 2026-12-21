@@ -420,6 +420,9 @@ function installFetch(options: {
       return json({ version }, 201);
     }
     if (url === '/api/user/projects/versions/stage' && method === 'POST') return json({ ok: true });
+    if (url === '/api/user/projects/version-sessions' && method === 'POST') {
+      return json({ ids: body.sessionId ? [body.sessionId] : [] });
+    }
     if (url === '/api/user/projects/ai-version' && method === 'POST') return json({ ok: true });
     if (url.startsWith('/api/user/projects/artifacts/download?')) {
       return new Response('<h1>报告内容</h1>', { headers: { 'Content-Type': 'text/html' } });
@@ -642,6 +645,25 @@ describe('VulnSight app', () => {
     expect(screen.getByText('办公文档技能')).toBeTruthy();
   });
 
+  it('keeps delayed projects visible after status drilldown and allows clearing a team without delays', async () => {
+    localStorage.setItem('vulnsight_token', 'tok');
+    installFetch();
+    render(<App />);
+    const legend = await screen.findByLabelText('状态图例');
+    expect(screen.getByText('今日到期 1 个')).toBeTruthy();
+    expect(screen.getByText('延期峰值 3')).toBeTruthy();
+    fireEvent.click(within(legend).getByRole('button', { name: /已完成/ }));
+    expect((await screen.findByRole('dialog')).textContent).toContain('已完成项目');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByText('延期 5 天')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /平台工程组：在管/ }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect((screen.getByLabelText('按产品负责人筛选') as HTMLSelectElement).value).toBe('平台工程组');
+    expect(screen.getByText('没有匹配筛选条件的延期项目')).toBeTruthy();
+    fireEvent.click(screen.getByText('清除筛选'));
+    expect(screen.getByText('延期 5 天')).toBeTruthy();
+  });
+
   it('supports KPI drilldown, remind action without global AI controls', async () => {
     localStorage.setItem('vulnsight_token', 'tok');
     const fetchMock = installFetch();
@@ -853,24 +875,54 @@ describe('VulnSight app', () => {
     await waitIdle();
 
     fireEvent.click(screen.getByRole('button', { name: '项目概览' }));
+    expect(screen.getByText(/当前版本暂无扫描报告/)).toBeTruthy();
+    expect(screen.queryByText('风险等级分布')).toBeNull();
     const versions = within(screen.getByRole('list', { name: '项目版本' }));
     expect(versions.getAllByRole('listitem')).toHaveLength(2);
     expect(versions.getAllByText('流程状态：漏洞扫描')).toHaveLength(2);
     fireEvent.click(versions.getByRole('button', { name: 'v2.1' }));
     await waitFor(() => expect(versions.getByRole('button', { name: 'v2.1' }).closest('li')?.getAttribute('aria-current')).toBe('true'));
+    expect(screen.getByText('漏洞共 10 项 · 不含信息项')).toBeTruthy();
+    expect(screen.getByText(/暂无可对比的历史报告/)).toBeTruthy();
+  });
+
+  it('compares only matching scans and resets the trend when viewing the first report', () => {
+    const detail = makeDetail(toOwner(DELAYED_PROJECT));
+    const first = detail.scans[0]!;
+    const latest = { ...first, id: 'last', finishedAt: '2026-12-18T01:30:00Z',
+      severity: { critical: 0, high: 0, medium: 1, low: 4, info: 7 } };
+    detail.scans = [latest, first,
+      { ...first, id: 'other-target', target: 'other', finishedAt: '2026-12-16T01:30:00Z' },
+      { ...first, id: 'other-policy', scanPolicy: 'other', finishedAt: '2026-12-16T01:30:00Z' },
+      { ...first, id: 'other-version', versionId: 'ver2', finishedAt: '2026-12-19T01:30:00Z' }];
+    render(<ProjectOverview detail={detail}
+      versionManager={{ versions: detail.productVersions, selectedId: 'ver1', busy: false,
+        onSelect: vi.fn(), onEdit: vi.fn(), onDelete: vi.fn() }} onEditEnvironment={vi.fn()} />);
+    expect(screen.getByText('较首次减少 5 项')).toBeTruthy();
+    expect(screen.getByText('漏洞共 5 项 · 不含信息项')).toBeTruthy();
+    expect(screen.getByText('扫描报告 4 份')).toBeTruthy();
+    expect(within(screen.getByLabelText('历次扫描漏洞数量')).getAllByRole('listitem')).toHaveLength(2);
+    fireEvent.change(screen.getByLabelText('查看扫描报告'), { target: { value: first.id } });
+    expect(screen.queryByLabelText('历次扫描漏洞数量')).toBeNull();
+    expect(screen.getByText('漏洞共 10 项 · 不含信息项')).toBeTruthy();
   });
 
   it('keeps version management visible for an empty project', () => {
     const project = toOwner(DELAYED_PROJECT);
     project.testEnv = { name: '', url: '', sshUsername: '', sshPassword: '', remark: '' };
     const edit = vi.fn();
-    render(<ProjectOverview project={project}
+    render(<ProjectOverview detail={{ ...makeDetail(project), selectedVersionId: null, productVersions: [], scans: [] }}
       versionManager={{ versions: [], selectedId: '', busy: false, onSelect: vi.fn(), onEdit: vi.fn(), onDelete: vi.fn() }}
       onEditEnvironment={edit} />);
 
     expect(screen.getByRole('heading', { name: '版本管理' })).toBeTruthy();
     expect(screen.getByText('暂无产品版本')).toBeTruthy();
-    expect(screen.getByText('延期 5 天')).toBeTruthy();
+    expect(screen.getByText('产品负责人')).toBeTruthy();
+    expect(screen.getByText('运维负责人')).toBeTruthy();
+    for (const label of ['计划完成', '产品版本', '待处理任务', '负责团队', '负责人']) {
+      expect(screen.queryByText(label)).toBeNull();
+    }
+    expect(screen.queryByRole('heading', { name: '测试环境' })).toBeNull();
     expect(screen.queryByText('SSH 用户名')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '配置测试环境' }));
     expect(edit).toHaveBeenCalledOnce();
@@ -926,18 +978,29 @@ describe('VulnSight app', () => {
       expect.objectContaining({ type: 'vulninsight:open-chat', projectId: 'p1' }), host.origin,
     ));
     const request = post.mock.calls.find(([data]) => data.type === 'vulninsight:open-chat')![0];
+    expect(request).toMatchObject({ versionId: 'ver1', versionNumber: 'v2.1' });
+    expect((screen.getByLabelText('AI 协作版本') as HTMLSelectElement).value).toBe('ver1');
+    const port = { postMessage: vi.fn(), close: vi.fn() };
+    const bind = (versionId: string) => fireEvent(window, new MessageEvent('message', {
+      source: window.parent, origin: host.origin, ports: [port as unknown as MessagePort],
+      data: { ...request, versionId, type: 'vulninsight:version-sessions', sessionId: 'native-id' },
+    }));
+    bind('wrong-version');
+    bind('ver1');
+    await waitFor(() => expect(port.postMessage).toHaveBeenCalledWith({ ids: ['native-id'] }));
+    expect(port.postMessage).toHaveBeenCalledTimes(1);
     const ready = (requestId: string) => fireEvent(window, new MessageEvent('message', {
       source: window.parent, origin: host.origin, data: { ...request, requestId, type: 'vulninsight:chat-ready' },
     }));
     ready('stale');
     expect(screen.getByText('正在打开项目对话…')).toBeTruthy();
     ready(request.requestId);
-    expect(post).toHaveBeenCalledWith({ ...request, type: 'vulninsight:chat-layout', height: expect.any(Number) }, host.origin);
+    expect(post).toHaveBeenCalledWith({ projectId: 'p1', requestId: request.requestId, type: 'vulninsight:chat-layout', height: expect.any(Number) }, host.origin);
     expect(screen.queryByText('正在打开项目对话…')).toBeNull();
     expect(chat.getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('button', { name: '新建版本' })).toBe(newVersion);
     fireEvent.click(screen.getByRole('button', { name: '版本列表' }));
-    expect(post).toHaveBeenCalledWith({ ...request, type: 'vulninsight:cancel-chat' }, host.origin);
+    expect(post).toHaveBeenCalledWith({ projectId: 'p1', requestId: request.requestId, type: 'vulninsight:cancel-chat' }, host.origin);
     expect(await screen.findByRole('table', { name: '版本管理列表' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '项目概览' }));
     expect(await screen.findByRole('heading', { name: '版本管理' })).toBeTruthy();

@@ -232,7 +232,7 @@ export function ProjectFormDialog({
           </div>
         </FormSection>
 
-        <FormSection title="测试环境" description="使用 AI 协作时，环境地址、SSH 用户名和明文密码会发送给当前模型，并保存在 DSH 会话历史中。">
+        <FormSection title="测试环境" description="AI 协作会使用环境地址。项目快照不包含 SSH 凭据字段，请勿在备注中填写密码。">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="环境名称">
               <Input

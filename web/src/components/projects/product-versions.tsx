@@ -181,6 +181,7 @@ export function VersionWorkflow({ version, busy, stageBusy, onStageChange, workf
             {!actionBusy && <Play className="size-3.5" aria-hidden />}继续
           </Button>
         )}
+        {status === "idle" && <span className="text-xs text-muted-foreground">基于已有报告核对补丁和验证记录，不自动扫描或安装。</span>}
         {workflow?.message && (
           <span className="text-xs text-muted-foreground" role="status">{workflow.message}</span>
         )}

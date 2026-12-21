@@ -64,8 +64,6 @@ export function buildProjectContext(
       testEnv: {
         name: row.env_name,
         ...environmentAddress(row.test_env_url),
-        sshUsername: row.ssh_username,
-        sshPassword: row.ssh_password,
         remark: row.env_remark,
       },
     },
@@ -77,12 +75,8 @@ export function buildProjectContext(
     patchLinks: links,
     history,
   };
-  // Preserve the explicit SSH fields verbatim, including whitespace and
-  // punctuation. Free text and URLs still go through the normal redaction.
-  const encode = (data: unknown) => JSON.stringify(data, function (key, value) {
-    if (this === snapshot.project.testEnv && (key === 'sshUsername' || key === 'sshPassword')) return value;
-    return typeof value === 'string' ? safeText(value, row.ssh_password) : value;
-  });
+  const encode = (data: unknown) => JSON.stringify(data, (_key, value) =>
+    typeof value === 'string' ? safeText(value, row.ssh_password) : value);
   // Keep the JSON valid and disclose omitted rows when the history grows large.
   const counts = { versions: versions.length, reports: reports.size, patches: patches.size,
     scans: scans.length, links: links.length, history: history.length };
@@ -107,17 +101,18 @@ export function buildProjectContext(
 export function createWorkbenchContext(db: Store['db'], root: string) {
   const store = new Store(db);
   const owner = db.prepare(`
-    SELECT p.user_id, a.version_id FROM portal_projects p
+    SELECT p.user_id, CASE WHEN ? IS NULL THEN legacy.version_id ELSE a.version_id END AS version_id FROM portal_projects p
     JOIN portal_users u ON u.id=p.user_id AND u.is_admin=1
-    LEFT JOIN project_ai_versions a ON a.project_id=p.id
+    LEFT JOIN project_ai_versions legacy ON legacy.project_id=p.id
+    LEFT JOIN dsh_version_sessions a ON a.project_id=p.id AND a.session_id=?
     WHERE p.id=?
   `);
-  return (cwd: string) => {
+  return (cwd: string, sessionId: string | null = null) => {
     const id = basename(cwd);
     if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) return '';
     const dir = join(root, id);
     if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() || realpathSync(dir) !== cwd) return '';
-    const binding = owner.get(id);
+    const binding = owner.get(sessionId, sessionId, id);
     if (!binding) return '';
     const project = store.findProjectByUser(id, Number(binding.user_id));
     return project ? buildProjectContext(store, root, project, binding.version_id?.toString()) : '';

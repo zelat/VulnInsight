@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { PieChart } from 'lucide-react';
 import { SectionCard } from '../ui/card';
 import { LIFECYCLE_COLORS } from '../../lib/dashboard';
 import type { LifecycleStatus, StatusDistributionItem } from '../../lib/types';
@@ -8,7 +7,6 @@ import { formatNumber, formatPercent } from '../../lib/utils';
 interface StatusDonutProps {
   items: StatusDistributionItem[];
   total: number;
-  activeStatus: LifecycleStatus | null;
   onStatusClick: (status: LifecycleStatus) => void;
 }
 
@@ -18,9 +16,8 @@ const RADIUS = 76;
 const STROKE = 24;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
-export function StatusDonut({ items, total, activeStatus, onStatusClick }: StatusDonutProps) {
+export function StatusDonut({ items, total, onStatusClick }: StatusDonutProps) {
   const [hovered, setHovered] = useState<LifecycleStatus | null>(null);
-  const [pointer, setPointer] = useState({ x: 0, y: 0 });
 
   let cursor = 0;
   const segments = items.map((item) => {
@@ -30,42 +27,13 @@ export function StatusDonut({ items, total, activeStatus, onStatusClick }: Statu
     return segment;
   });
 
-  const focusedItem = items.find((item) => item.status === (hovered ?? activeStatus)) ?? null;
-  const highlighted = hovered ?? activeStatus;
+  const focusedItem = items.find((item) => item.status === hovered) ?? null;
+
 
   return (
-    <SectionCard
-      title="项目状态分布"
-      description="按有效生命周期状态统计（点击扇区下钻）"
-      action={
-        <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-          <PieChart className="h-3.5 w-3.5" />
-        </span>
-      }
-    >
-      <div className="flex flex-col items-center gap-4">
-        <div
-          className="relative flex h-[220px] w-[220px] shrink-0 items-center justify-center"
-          onMouseMove={(event) => {
-            const bounds = event.currentTarget.getBoundingClientRect();
-            setPointer({ x: event.clientX - bounds.left, y: event.clientY - bounds.top });
-          }}
-        >
-          {focusedItem && total > 0 && (
-            <div
-              className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-full whitespace-nowrap rounded-md border border-border bg-popover px-2 py-1 text-[11px] text-popover-foreground shadow-md"
-              style={{ left: pointer.x, top: Math.max(pointer.y - 8, 6) }}
-            >
-              <span className="font-medium">{focusedItem.label}</span>
-              <span className="ml-1.5 font-mono tabular-nums">
-                {formatNumber(focusedItem.count)}
-              </span>
-              <span className="ml-1 text-muted-foreground">
-                {formatPercent(focusedItem.ratio)}
-              </span>
-            </div>
-          )}
-
+    <SectionCard title="项目状态分布" bodyClassName="@container">
+      <div className="flex h-full flex-col items-center justify-center gap-1 @[340px]:flex-row">
+        <div className="size-[146px] shrink-0 @[340px]:size-[164px]">
           <svg
             viewBox={`0 0 ${SIZE} ${SIZE}`}
             className="h-full w-full"
@@ -87,9 +55,8 @@ export function StatusDonut({ items, total, activeStatus, onStatusClick }: Statu
                   segment.fraction >= 0.9999
                     ? CIRCUMFERENCE
                     : Math.max(0, segment.fraction * CIRCUMFERENCE - 2);
-                const dim = highlighted !== null && highlighted !== segment.status;
+                const dim = hovered !== null && hovered !== segment.status;
                 const isHovered = hovered === segment.status;
-                const isActive = activeStatus === segment.status;
                 return (
                   <circle
                     key={segment.status}
@@ -98,7 +65,7 @@ export function StatusDonut({ items, total, activeStatus, onStatusClick }: Statu
                     r={RADIUS}
                     fill="none"
                     stroke={LIFECYCLE_COLORS[segment.status]}
-                    strokeWidth={isHovered || isActive ? STROKE + 6 : STROKE}
+                    strokeWidth={isHovered ? STROKE + 6 : STROKE}
                     strokeDasharray={`${dash} ${CIRCUMFERENCE}`}
                     strokeDashoffset={-segment.offset * CIRCUMFERENCE}
                     transform={`rotate(-90 ${CENTER} ${CENTER})`}
@@ -125,25 +92,25 @@ export function StatusDonut({ items, total, activeStatus, onStatusClick }: Statu
               x={CENTER}
               y={CENTER - 4}
               textAnchor="middle"
-              style={{ fill: 'var(--foreground)', fontSize: 28, fontWeight: 600 }}
+              style={{ fill: 'var(--foreground)', fontSize: 34, fontWeight: 600 }}
             >
-              {formatNumber(total)}
+              {formatNumber(focusedItem?.count ?? total)}
             </text>
             <text
               x={CENTER}
               y={CENTER + 18}
               textAnchor="middle"
-              style={{ fill: 'var(--muted-foreground)', fontSize: 11 }}
+              style={{ fill: 'var(--muted-foreground)', fontSize: 17 }}
             >
-              项目总数
+              {focusedItem?.label ?? '项目总数'}
             </text>
           </svg>
         </div>
 
         <ul className="w-full space-y-0.5" aria-label="状态图例">
           {items.map((item) => {
-            const isActive = activeStatus === item.status;
-            const isDim = activeStatus !== null && !isActive;
+            const isActive = hovered === item.status;
+            const isDim = hovered !== null && !isActive;
             return (
               <li key={item.status}>
                 <button
@@ -151,10 +118,11 @@ export function StatusDonut({ items, total, activeStatus, onStatusClick }: Statu
                   onMouseEnter={() => setHovered(item.status)}
                   onMouseLeave={() => setHovered(null)}
                   onClick={() => onStatusClick(item.status)}
-                  className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 ${
+                  className={`flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 ${
                     isActive ? 'bg-accent ring-1 ring-inset ring-border' : ''
                   } ${isDim ? 'opacity-55' : ''}`}
-                  aria-pressed={isActive}
+                  onFocus={() => setHovered(item.status)}
+                  onBlur={() => setHovered(null)}
                 >
                   <span
                     className="h-2 w-2 shrink-0 rounded-full"
@@ -164,7 +132,7 @@ export function StatusDonut({ items, total, activeStatus, onStatusClick }: Statu
                   <span className="font-mono text-xs tabular-nums text-foreground">
                     {formatNumber(item.count)}
                   </span>
-                  <span className="w-11 text-right font-mono text-[11px] tabular-nums text-muted-foreground">
+                  <span className="w-13 text-right font-mono text-[11px] tabular-nums text-muted-foreground">
                     {formatPercent(item.ratio)}
                   </span>
                 </button>

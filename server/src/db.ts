@@ -369,6 +369,12 @@ export class Store {
           scan_date TEXT NOT NULL,
           scan_tool TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS dsh_version_sessions (
+          session_id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES portal_projects(id) ON DELETE CASCADE,
+          version_id TEXT NOT NULL REFERENCES product_versions(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS dsh_version_lookup ON dsh_version_sessions(project_id, version_id);
         CREATE TABLE IF NOT EXISTS project_ai_versions (
           project_id TEXT PRIMARY KEY REFERENCES portal_projects(id) ON DELETE CASCADE,
           version_id TEXT NOT NULL REFERENCES product_versions(id) ON DELETE CASCADE

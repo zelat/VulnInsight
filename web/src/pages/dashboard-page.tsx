@@ -7,7 +7,6 @@ import {
 } from '../lib/api';
 import {
   LIFECYCLE_LABELS,
-  isActiveStatus,
   projectsCreatedOn,
   projectsForKpi,
   projectsForStatus,
@@ -38,9 +37,9 @@ interface ToastState {
 
 const KPI_META: Record<KpiKey, { label: string; description: string }> = {
   total: { label: '全部项目', description: '全量项目明细' },
-  inProgress: { label: '进行中项目', description: '有效状态为进行中或已延期的在管项目' },
+  inProgress: { label: '在管项目', description: '包括进行中和已延期的项目' },
   todayPending: { label: '今日待处理项目', description: '已延期或计划完成日期为今日的在管项目' },
-  dueSoon: { label: '即将到期项目', description: '未来 7 天内到期的在管项目' },
+  dueSoon: { label: '即将到期项目', description: '从今天到 7 天后到期的在管项目' },
 };
 
 export function DashboardPage() {
@@ -48,7 +47,6 @@ export function DashboardPage() {
   const { snapshot, initialLoading, syncing, error, lastSync, refresh, reload, mutate } =
     useDashboard(range);
 
-  const [selectedStatus, setSelectedStatus] = useState<LifecycleStatus | null>(null);
   const [teamFilter, setTeamFilter] = useState('');
   const [drilldown, setDrilldown] = useState<DrilldownState | null>(null);
   const [detailProject, setDetailProject] = useState<ProjectDto | null>(null);
@@ -86,11 +84,6 @@ export function DashboardPage() {
 
   const handleStatusClick = (status: LifecycleStatus) => {
     if (!snapshot) return;
-    if (selectedStatus === status) {
-      setSelectedStatus(null);
-      return;
-    }
-    setSelectedStatus(status);
     const item = snapshot.statusDistribution.find((entry) => entry.status === status);
     setDrilldown({
       title: `${LIFECYCLE_LABELS[status]}项目`,
@@ -171,19 +164,19 @@ export function DashboardPage() {
     );
   }
 
-  const activeCount = snapshot.projects.filter((p) => isActiveStatus(p.lifecycleStatus)).length;
+  const longestDelay = snapshot.delayedProjects.reduce((max, p) => Math.max(max, p.delayDays), 0);
+  const unreminded = snapshot.delayedProjects.filter((p) => !p.lastRemindedAt).length;
 
   return (
-    <div className="space-y-3">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight md:text-2xl">Dashboard</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            管理员视角 · 全量项目状态统一监控，每 5 秒自动同步
-            {lastSync ? ` · 最近同步 ${formatTime(lastSync)}` : ''}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="@container mx-auto max-w-[1680px] space-y-4">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl font-semibold tracking-tight md:text-2xl">Dashboard</h1>
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-2 text-xs tabular-nums text-muted-foreground">
+            <span className={`size-2 rounded-full ${error ? 'bg-destructive' : 'bg-emerald-500'}`} />
+            {error ? '同步异常' : '每 5 秒同步'}
+            {lastSync && ` · 上次更新 ${formatTime(lastSync)}`}
+          </span>
           <Button variant="outline" size="sm" onClick={refresh} loading={syncing}>
             {!syncing && <RefreshCw className="h-3.5 w-3.5" />}
             立即刷新
@@ -210,35 +203,35 @@ export function DashboardPage() {
         </div>
       )}
 
-      <KpiCards overview={snapshot.overview} onSelect={handleKpiSelect} />
+      <KpiCards overview={snapshot.overview} delayed={snapshot.delayedTotal} onSelect={handleKpiSelect} />
 
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+      <div className="grid gap-3 @[710px]:grid-cols-[minmax(240px,1fr)_1.8fr] @[1060px]:grid-cols-[1fr_1.85fr_1.15fr]">
         <StatusDonut
           items={snapshot.statusDistribution}
           total={snapshot.overview.total}
-          activeStatus={selectedStatus}
           onStatusClick={handleStatusClick}
         />
-        <div className="min-w-0 lg:col-span-2">
-          <TrendChart
-            points={snapshot.trend}
-            rangeDays={range}
-            onRangeChange={setRange}
-            onDrillDay={handleTrendDay}
-          />
-        </div>
+        <TrendChart
+          points={snapshot.trend}
+          rangeDays={range}
+          onRangeChange={setRange}
+          onDrillDay={handleTrendDay}
+        />
+        <TeamBarChart teams={snapshot.teamLoad} onSelectTeam={handleSelectTeam} />
       </div>
-
-      <TeamBarChart teams={snapshot.teamLoad} onSelectTeam={handleSelectTeam} />
 
       <SectionCard
         title="延期项目明细"
-        description={`当前共 ${snapshot.delayedTotal} 个延期项目（在管 ${activeCount} 个）· 按当前筛选与排序结果导出`}
+        action={snapshot.delayedTotal > 0 && (
+          <div className="flex gap-3 text-xs text-muted-foreground">
+            <span>共 <strong className="text-foreground">{snapshot.delayedTotal}</strong> 个</span>
+            <span>最长延期 <strong className="text-amber-600 dark:text-amber-400">{longestDelay} 天</strong></span>
+            <span>未催办 <strong className="text-foreground">{unreminded}</strong> 个</span>
+          </div>
+        )}
       >
         <DelayedTable
           projects={snapshot.delayedProjects}
-          statusFilter={selectedStatus}
-          onClearStatusFilter={() => setSelectedStatus(null)}
           teamFilter={teamFilter}
           onTeamFilterChange={setTeamFilter}
           remindingIds={remindingIds}
@@ -284,22 +277,23 @@ export function DashboardPage() {
 
 function DashboardSkeleton() {
   return (
-    <div className="space-y-3" aria-busy="true" aria-label="正在加载看板数据">
+    <div className="@container mx-auto max-w-[1680px] space-y-4" aria-busy="true" aria-label="正在加载看板数据">
       <div className="space-y-2">
         <div className="h-7 w-48 animate-pulse rounded-md bg-muted" />
-        <div className="h-4 w-80 animate-pulse rounded-md bg-muted/70" />
+        <div className="h-4 w-48 animate-pulse rounded-md bg-muted/70" />
       </div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 @[710px]:grid-cols-4">
         {Array.from({ length: 4 }).map((_, index) => (
           <div
             key={index}
-            className="h-[116px] animate-pulse rounded-xl border border-border bg-card"
+            className="h-[108px] animate-pulse rounded-xl border border-border bg-card"
           />
         ))}
       </div>
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-        <div className="h-[420px] animate-pulse rounded-xl border border-border bg-card" />
-        <div className="h-[420px] animate-pulse rounded-xl border border-border bg-card lg:col-span-2" />
+      <div className="grid gap-3 @[710px]:grid-cols-[minmax(240px,1fr)_1.8fr] @[1060px]:grid-cols-[1fr_1.85fr_1.15fr]">
+        <div className="h-[350px] animate-pulse rounded-xl border border-border bg-card" />
+        <div className="h-[350px] animate-pulse rounded-xl border border-border bg-card" />
+        <div className="h-[350px] animate-pulse rounded-xl border border-border bg-card @[710px]:col-span-2 @[1060px]:col-span-1" />
       </div>
       <div className="h-[360px] animate-pulse rounded-xl border border-border bg-card" />
     </div>

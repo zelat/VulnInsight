@@ -1,30 +1,32 @@
 import { useState, type ReactNode } from 'react';
 import {
   ExternalLink, Eye, EyeOff, FileText,
-  Pencil, Plus, Server, type LucideIcon,
+  Pencil, Plus, type LucideIcon,
 } from 'lucide-react';
 import { projectStatusLabel } from '../../lib/projects';
-import type { OwnerProjectDto, ProductVersionDto, TestEnvDto } from '../../lib/types';
-import { cn, formatDateTime, formatNumber } from '../../lib/utils';
+import type { OwnerProjectDto, ProjectDetailDto, TestEnvDto } from '../../lib/types';
+import { cn, formatDateTime } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { Card } from '../ui/card';
 import { ProductVersions, type ProductVersionsProps } from './product-versions';
+import { RemediationDashboard } from './remediation-dashboard';
 
 interface OverviewProps {
-  project: OwnerProjectDto;
+  detail: ProjectDetailDto;
   versionManager: ProductVersionsProps;
   onEditEnvironment: () => void;
 }
 
-export function ProjectOverview({ project, versionManager, onEditEnvironment }: OverviewProps) {
+export function ProjectOverview({ detail, versionManager, onEditEnvironment }: OverviewProps) {
+  const { project } = detail;
   const selectedVersion = versionManager.versions.find(v => v.id === versionManager.selectedId);
   return (
     <div className="space-y-3 [overflow-wrap:anywhere]">
+      {selectedVersion && <RemediationDashboard key={selectedVersion.id} version={selectedVersion} detail={detail} />}
       <div className="grid gap-3 @min-[820px]:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
-        <ProjectInfo project={project} version={selectedVersion} />
+        <ProjectInfo project={project} onEditEnvironment={onEditEnvironment} />
         <ProductVersions {...versionManager} />
       </div>
-      <Environment env={project.testEnv} onEdit={onEditEnvironment} />
     </div>
   );
 }
@@ -40,70 +42,53 @@ function Heading({ icon: Icon, title, children }: { icon: LucideIcon; title: str
   );
 }
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
+function Field({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1 text-[13px] @min-[412px]:flex-row @min-[412px]:gap-2">
+    <div className={cn('flex min-w-0 flex-col gap-1 text-[13px] @min-[412px]:flex-row @min-[412px]:gap-2', wide && 'col-span-full')}>
       <dt className="shrink-0 whitespace-nowrap text-muted-foreground @min-[412px]:w-[5.5em]">{label}</dt>
       <dd className="min-w-0 tabular-nums">{children || <span className="text-muted-foreground">—</span>}</dd>
     </div>
   );
 }
 
-function ProjectInfo({ project, version }: { project: OwnerProjectDto; version?: ProductVersionDto }) {
+function ProjectInfo({ project, onEditEnvironment }: { project: OwnerProjectDto; onEditEnvironment: () => void }) {
   return (
     <Card className="@container min-w-0 p-4 @2xl:px-5">
       <Heading icon={FileText} title="项目信息">
         <span className="text-xs text-muted-foreground">处理状态　{projectStatusLabel(project.status)}</span>
       </Heading>
-      <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3.5">
+      <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3">
+        <Field wide label="产品">{project.product}</Field>
         <Field label="运维负责人">{project.owner}</Field>
         <Field label="产品负责人">{project.team || '未分配'}</Field>
-        <Field label="计划完成">
-          {project.planDueAt || '未设置'}
-          {project.lifecycleStatus === 'delayed' && project.delayDays > 0 && (
-            <span className="ml-1 inline-block text-xs text-amber-700 dark:text-amber-300">延期 {formatNumber(project.delayDays)} 天</span>
-          )}
-        </Field>
-        <Field label="待处理任务">
-          {formatNumber(project.pendingTasks)} 项
-          {project.lastRemindedAt && <div className="text-xs text-muted-foreground">最近催办 {formatDateTime(project.lastRemindedAt)}</div>}
-        </Field>
-        <Field label="产品">{project.product}</Field>
-        <Field label="产品版本">{version?.number || '尚未创建'}</Field>
         <Field label="创建时间">{formatDateTime(project.createdAt)}</Field>
         <Field label="最近更新">{formatDateTime(project.updatedAt)}</Field>
+        <Field wide label="项目描述">
+          <p className={cn('max-h-36 overflow-y-auto whitespace-pre-wrap leading-relaxed', !project.description && 'text-muted-foreground')}>
+            {project.description || '暂未填写项目说明'}
+          </p>
+        </Field>
       </dl>
-      <div className="mt-4 border-t border-border pt-3">
-        <h3 className="text-[13px] text-muted-foreground">项目描述</h3>
-        <p className={cn('mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap text-[13px] leading-relaxed', !project.description && 'text-muted-foreground')}>
-          {project.description || '暂未填写项目说明'}
-        </p>
-      </div>
+      <EnvironmentFields env={project.testEnv} onEdit={onEditEnvironment} />
     </Card>
   );
 }
 
-function Environment({ env, onEdit }: { env: TestEnvDto; onEdit: () => void }) {
+function EnvironmentFields({ env, onEdit }: { env: TestEnvDto; onEdit: () => void }) {
   const [visible, setVisible] = useState(false);
   const configured = Boolean(env.name || env.url || env.sshUsername || env.sshPassword || env.remark);
   return (
-    <Card className="p-4 @2xl:px-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-col gap-x-4 gap-y-1 @sm:flex-row @sm:items-center">
-          <Heading icon={Server} title="测试环境" />
-          {env.sshPassword && (
-            <span className="text-xs text-muted-foreground">AI 协作会将明文密码发送给模型并写入会话历史</span>
-          )}
-        </div>
+    <div className="mt-3 border-t border-border pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <dl><Field label="测试环境">{env.name || (configured ? '未命名' : '未配置')}</Field></dl>
         <Button size="sm" variant="outline" onClick={() => { setVisible(false); onEdit(); }}>
           {configured ? <Pencil className="size-3.5" /> : <Plus className="size-3.5" />}
           {configured ? '编辑环境' : '配置测试环境'}
         </Button>
       </div>
       {configured && (
-        <dl className="mt-4 grid gap-3 @lg:grid-cols-2 @min-[1060px]:grid-cols-[1fr_1.4fr_1fr_1fr]">
-          <Field label="环境名称">{env.name}</Field>
-          <Field label="环境地址">
+        <dl className="mt-3 grid grid-cols-2 gap-3">
+          <Field wide label="环境地址">
             {env.url && (/^https?:\/\//i.test(env.url) ? (
               <a href={env.url} target="_blank" rel="noreferrer" className="text-primary hover:underline">
                 {env.url} <ExternalLink className="inline size-3" />
@@ -122,9 +107,12 @@ function Environment({ env, onEdit }: { env: TestEnvDto; onEdit: () => void }) {
               </div>
             )}
           </Field>
-          {env.remark && <div className="col-span-full whitespace-pre-wrap"><Field label="环境备注">{env.remark}</Field></div>}
+          {env.remark && <Field wide label="环境备注"><span className="whitespace-pre-wrap">{env.remark}</span></Field>}
         </dl>
       )}
-    </Card>
+      {env.sshPassword && (
+        <p className="mt-3 text-xs text-muted-foreground">AI 协作的项目快照不包含 SSH 凭据字段</p>
+      )}
+    </div>
   );
 }

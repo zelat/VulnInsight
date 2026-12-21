@@ -22,7 +22,7 @@ export interface WorkflowStartResult {
 
 const WORKFLOW_SYSTEM_PROMPT = [
   '你是 VulnInsight 的漏洞处理流程执行助手，请使用简体中文持续汇报进度。',
-  '请读取并调用 vuln-patch-mg skill（workspace.patchSkillDir/SKILL.md），严格针对当前项目版本执行漏洞处理流程。',
+  '仅依据当前版本已有报告和补丁记录开展修复管理，不发起扫描、远程操作或安装。',
   '所有操作限定在项目工作区与当前版本目录内，保护账号凭据；遇到需要人工确认、权限不足或无法继续的情况时明确说明原因。',
 ].join('\n');
 
@@ -30,6 +30,7 @@ interface WorkflowDeps {
   store: Store;
   workspaceRoot: string;
   ai: AiService;
+  nativeChat?: boolean;
   now?: () => Date;
 }
 
@@ -39,7 +40,7 @@ export class WorkflowService {
   private readonly ai: AiService;
   private readonly now: () => Date;
 
-  constructor(deps: WorkflowDeps) {
+  constructor(private readonly deps: WorkflowDeps) {
     this.store = deps.store;
     this.workspaceRoot = deps.workspaceRoot;
     this.ai = deps.ai;
@@ -51,6 +52,8 @@ export class WorkflowService {
   }
 
   private requireConfigured(): void {
+    // Native sessions use the host model and do not launch a second CLI.
+    if (this.deps.nativeChat) return;
     const status = this.ai.status();
     if (status.configured) return;
     throw new WorkflowError(
@@ -62,6 +65,21 @@ export class WorkflowService {
 
   state(projectId: string, versionId: string): VersionWorkflowRunDto {
     return this.store.getWorkflow(projectId, versionId);
+  }
+
+  prompt(project: ProjectRow, version: ProductVersionDto, startedAt = this.now()): string {
+    const rawContext = buildProjectContext(this.store, this.workspaceRoot, project, version.id, startedAt);
+    ensureProjectWorkspace(this.workspaceRoot, project.id);
+    const instruction =
+      `针对当前版本「${version.number}」执行补丁管理流程：` +
+      '整理已有报告、核对补丁关联、记录修复进度和已有验证结果，列出待确认事项和交付清单。';
+    return `/goal [VulnInsight ${project.id}/${version.id}] ` + buildChatPrompt(
+      rawContext,
+      instruction,
+      WORKFLOW_SYSTEM_PROMPT,
+      '项目资料',
+      '漏洞处理流程任务',
+    );
   }
 
   async start(project: ProjectRow, version: ProductVersionDto, userId: number): Promise<WorkflowStartResult> {
@@ -77,18 +95,7 @@ export class WorkflowService {
     const startedAt = this.now();
     const iso = startedAt.toISOString();
     syncScanRecords(this.store, this.workspaceRoot, project, startedAt, version.id);
-    const rawContext = buildProjectContext(this.store, this.workspaceRoot, project, version.id, startedAt);
-    ensureProjectWorkspace(this.workspaceRoot, project.id);
-    const instruction =
-      `请使用 vuln-patch-mg skill，针对当前版本「${version.number}」执行完整的漏洞处理流程：` +
-      '漏洞扫描、漏洞分析报告、补丁制作、补丁安装、漏洞复扫与交付验证，并持续同步当前操作、漏洞信息、处理进度和产出文件。';
-    const prompt = '/goal ' + buildChatPrompt(
-      rawContext,
-      instruction,
-      WORKFLOW_SYSTEM_PROMPT,
-      '项目资料',
-      '漏洞处理流程任务',
-    );
+    const prompt = this.prompt(project, version, startedAt);
     const claim = this.store.startWorkflow({
       projectId: project.id,
       versionId: version.id,

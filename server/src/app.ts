@@ -89,11 +89,12 @@ const PROJECT_STATUSES = new Set([
 
 const PROJECT_AI_SYSTEM_PROMPT = [
   '你是 VulnInsight 项目协作助手。请使用简体中文，根据本轮项目资料和当前项目工作区回答。',
-  '执行漏洞扫描和补丁管理时读取 workspace.patchSkillDir 下的 SKILL.md，按 vuln-patch-mg 执行。',
+  '版本处理流程仅整理已有报告、补丁和验证记录，不执行扫描、远程操作或安装。',
   '以 currentVersion 为当前版本，相关文件位置见 workspace。资料不足时明确说明，保护账号凭据。',
 ].join('\n');
 
 export interface AppOptions {
+  isDshOwner?: (req: Request) => boolean;
   dbPath?: string;
   seed?: boolean;
   workspaceRoot?: string;
@@ -330,7 +331,12 @@ export function createApp(options: AppOptions = {}): AppContext {
     options.workspaceRoot ??
     resolve(serverDir, process.env.WORKSPACE_ROOT?.trim() || 'data/workspaces');
   const nowFn = options.now ?? (() => new Date());
-  if (options.seed !== false) {
+  const isDshOwner = options.isDshOwner;
+  if (isDshOwner) {
+    if (store.countUsers() === 0) {
+      store.createUser('admin', hashPassword(randomBytes(32).toString('hex')), true, nowFn().toISOString());
+    }
+  } else if (options.seed !== false) {
     seedInitialAdmin(store, nowFn());
   }
 
@@ -342,11 +348,18 @@ export function createApp(options: AppOptions = {}): AppContext {
     console.warn('[connectors]', warning);
   }
   store.markInterruptedConnectorJobs(nowFn().toISOString(), '服务重启，任务已中断');
-  const workflowService = new WorkflowService({ store, workspaceRoot, ai, now: nowFn });
+  const workflowService = new WorkflowService({ store, workspaceRoot, ai, nativeChat: !!isDshOwner, now: nowFn });
   workflowService.markInterrupted();
   const app = express();
 
   app.disable('x-powered-by');
+  if (isDshOwner) {
+    app.use((req, res, next) => {
+      if (!isDshOwner(req)) return res.sendStatus(403);
+      next();
+    });
+    app.use('/api/auth', (_req, res) => res.sendStatus(404));
+  }
   app.use(express.json({ limit: '30mb' }));
 
   // ---- auth helpers ----
@@ -358,6 +371,11 @@ export function createApp(options: AppOptions = {}): AppContext {
   }
 
   const resolveAuth = (req: Request): AuthInfo | null => {
+    if (isDshOwner) {
+      const owner = store.findUserByUsername('admin');
+      if (!owner?.is_admin) return null;
+      return { user: { ...toUserDto(owner), username: 'DSH' }, viaBearer: false };
+    }
     const bearer = bearerOf(req);
     const cookies = parseCookies(req.headers.cookie);
     const cookie = cookies[SESSION_COOKIE];
@@ -1103,6 +1121,7 @@ export function createApp(options: AppOptions = {}): AppContext {
     }
     const data = readFileSync(target);
     const safeName = sanitizeFileName(fileName);
+    if (isDshOwner) res.setHeader('Content-Security-Policy', 'sandbox');
     const disposition = req.query.inline === '1' ? 'inline' : 'attachment';
     res.setHeader('Content-Type', mimeFor(safeName));
     res.setHeader(
@@ -1698,8 +1717,8 @@ export function createApp(options: AppOptions = {}): AppContext {
     res.json({ project: projectDto(row, toUtcDate(now)) });
   };
 
-  app.get('/api/admin/projects/remind', requireAdminBearer, remindHandler);
-  app.post('/api/admin/projects/remind', requireAdminBearer, remindHandler);
+  app.get('/api/admin/projects/remind', isDshOwner ? requireAdmin : requireAdminBearer, remindHandler);
+  app.post('/api/admin/projects/remind', isDshOwner ? requireAdmin : requireAdminBearer, remindHandler);
 
   const settingsHandler: RequestHandler = async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -1811,6 +1830,26 @@ export function createApp(options: AppOptions = {}): AppContext {
     }
   });
 
+  const listSessions = store.db.prepare(`
+    SELECT session_id FROM dsh_version_sessions WHERE project_id=? AND version_id=? ORDER BY rowid
+  `);
+  app.post('/api/user/projects/version-sessions', requireAuth, (req, res) => {
+    const { projectId, versionId, sessionId } = req.body ?? {};
+    const user = (res.locals.auth as AuthInfo).user;
+    const project = typeof projectId === 'string' && store.findProjectByUser(projectId, user.id);
+    if (!project || !store.listProductVersions(project.id).some(v => v.id === versionId)) {
+      return res.status(404).json({ error: '版本不存在' });
+    }
+    if (sessionId !== undefined) {
+      if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 128) return res.sendStatus(400);
+      store.db.prepare(`INSERT INTO dsh_version_sessions(session_id, project_id, version_id)
+        VALUES (?, ?, ?) ON CONFLICT(session_id) DO NOTHING`).run(sessionId, projectId, versionId);
+    }
+    const ids = listSessions.all(projectId, versionId).map(row => row.session_id);
+    if (sessionId && !ids.includes(sessionId)) return res.status(409).json({ error: '会话已属于其他版本' });
+    res.json({ ids });
+  });
+
   app.post('/api/user/projects/ai-version', requireAuth, (req, res) => {
     const { projectId, versionId } = req.body ?? {};
     const user = (res.locals.auth as AuthInfo).user;
@@ -1902,8 +1941,9 @@ export function createApp(options: AppOptions = {}): AppContext {
     try {
       const scope = workflowScope(req, res);
       if (!scope) return;
+      const prompt = workflowService.prompt(scope.project, scope.version);
       const workflow = await workflowService.resume(scope.project.id, scope.version.id);
-      res.json({ workflow });
+      res.json({ workflow, prompt });
     } catch (error) {
       workflowError(res, error);
     }

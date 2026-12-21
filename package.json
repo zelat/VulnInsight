@@ -12,13 +12,15 @@
     "build": "npm run build -w server && npm run build -w web",
     "start": "concurrently -k -n server,dsh \"npm run start -w server\" \"node harness/launch.mjs\"",
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
-    "test": "node --test harness/client.test.mjs && npm run test -w server && npm run test -w web"
+    "pack:plugin": "node plugin/vulninsight/pack.mjs",
+    "test": "node --test harness/client.test.mjs plugin/vulninsight/client.test.mjs && npm run test -w server && npm run test -w web"
   },
   "engines": {
     "node": ">=22"
   },
   "devDependencies": {
-    "concurrently": "^10.1.0"
+    "concurrently": "^10.1.0",
+    "esbuild": "0.28.2"
   },
   "dependencies": {
     "@deepseek-ai/dsh": "0.2.3-alpha.4",

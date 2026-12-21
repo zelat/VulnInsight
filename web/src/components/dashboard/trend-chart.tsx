@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { SectionCard } from '../ui/card';
 import { SERIES_COLORS } from '../../lib/dashboard';
 import type { TrendPoint } from '../../lib/types';
@@ -11,10 +11,8 @@ interface TrendChartProps {
   onDrillDay: (date: string) => void;
 }
 
-const W = 760;
-const H = 300;
+const H = 236;
 const PADDING = { top: 26, right: 44, bottom: 34, left: 40 };
-const PLOT_W = W - PADDING.left - PADDING.right;
 const PLOT_H = H - PADDING.top - PADDING.bottom;
 const TICKS = [0, 1, 2, 3, 4];
 
@@ -25,14 +23,24 @@ function niceMax(value: number): number {
 export function TrendChart({ points, rangeDays, onRangeChange, onDrillDay }: TrendChartProps) {
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
 
+  const container = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(480);
+  useEffect(() => {
+    if (!container.current || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => setWidth(Math.round(entry.contentRect.width)));
+    observer.observe(container.current);
+    return () => observer.disconnect();
+  }, []);
+  const plotWidth = Math.max(width, 220) - PADDING.left - PADDING.right;
+
   const geometry = useMemo(() => {
     const maxLeft = niceMax(
       points.reduce((max, point) => Math.max(max, point.newProjects, point.delayed), 0),
     );
     const x = (index: number) =>
       points.length <= 1
-        ? PADDING.left + PLOT_W / 2
-        : PADDING.left + (index / (points.length - 1)) * PLOT_W;
+        ? PADDING.left + plotWidth / 2
+        : PADDING.left + (index / (points.length - 1)) * plotWidth;
     const yLeft = (value: number) =>
       PADDING.top + PLOT_H - (Math.min(Math.max(value, 0), maxLeft) / maxLeft) * PLOT_H;
     const yRight = (value: number) =>
@@ -52,25 +60,25 @@ export function TrendChart({ points, rangeDays, onRangeChange, onDrillDay }: Tre
         ? `${newLine} L${x(points.length - 1).toFixed(1)},${(PADDING.top + PLOT_H).toFixed(1)} L${x(0).toFixed(1)},${(PADDING.top + PLOT_H).toFixed(1)} Z`
         : '';
 
-    const labelIndices = Array.from(
-      new Set(
-        Array.from({ length: Math.min(6, points.length) }, (_, step) =>
-          points.length <= 1
-            ? 0
-            : Math.round((step * (points.length - 1)) / (Math.min(6, points.length) - 1)),
-        ),
-      ),
+    const labelCount = Math.min(8, Math.floor(plotWidth / 56) + 1, points.length);
+    const labelIndices = Array.from({ length: labelCount }, (_, step) =>
+      labelCount <= 1 ? 0 : Math.round((step * (points.length - 1)) / (labelCount - 1)),
     );
 
     return { maxLeft, x, yLeft, yRight, newLine, delayedLine, rateLine, area, labelIndices };
-  }, [points]);
+  }, [points, plotWidth]);
+
+  function pointIndex(event: MouseEvent<SVGRectElement>) {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (event.clientX - bounds.left) / (bounds.width || 1)));
+    return Math.round(ratio * (points.length - 1));
+  }
 
   const hovered = hoverIndex !== null ? points[hoverIndex] : undefined;
 
   return (
     <SectionCard
       title="项目进度趋势"
-      description="新增项目、延期积压与完成率随日期变化"
       action={
         <div
           className="inline-flex rounded-lg border border-border bg-muted/50 p-0.5"
@@ -95,61 +103,24 @@ export function TrendChart({ points, rangeDays, onRangeChange, onDrillDay }: Tre
         </div>
       }
     >
-      <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5">
-          <span
-            className="h-2 w-2 rounded-full"
-            style={{ backgroundColor: SERIES_COLORS.newProjects }}
-          />
-          新增项目
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span
-            className="h-2 w-2 rounded-full"
-            style={{ backgroundColor: SERIES_COLORS.delayed }}
-          />
-          延期项目
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span
-            className="h-2 w-2 rounded-full"
-            style={{ backgroundColor: SERIES_COLORS.completionRate }}
-          />
-          完成率
-        </span>
-      </div>
-
-      <div className="mb-1 flex min-h-6 items-center text-xs text-muted-foreground" aria-live="polite">
-        {hovered ? (
-          <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-            <span className="font-medium text-foreground">{hovered.date}</span>
-            <span>
-              新增{' '}
-              <span className="font-mono font-medium" style={{ color: SERIES_COLORS.newProjects }}>
-                {formatNumber(hovered.newProjects)}
-              </span>
+      <div ref={container} className="mb-2 flex min-h-9 flex-wrap content-start items-center gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
+        {points.length > 0 && (
+          <>
+            <span>{hovered ? ymdToShort(hovered.date) : '区间'}</span>
+            <span className="inline-flex items-center gap-1">
+              <span className="size-2 rounded-full" style={{ backgroundColor: SERIES_COLORS.newProjects }} />
+              新增 {formatNumber(hovered?.newProjects ?? points.reduce((n, p) => n + p.newProjects, 0))}
             </span>
-            <span>
-              延期{' '}
-              <span className="font-mono font-medium" style={{ color: SERIES_COLORS.delayed }}>
-                {formatNumber(hovered.delayed)}
-              </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="size-2 rounded-full" style={{ backgroundColor: SERIES_COLORS.delayed }} />
+              {hovered ? '延期' : '延期峰值'} {formatNumber(hovered?.delayed ?? points.reduce((n, p) => Math.max(n, p.delayed), 0))}
             </span>
-            <span>
-              完成{' '}
-              <span className="font-mono font-medium" style={{ color: SERIES_COLORS.completionRate }}>
-                {formatNumber(hovered.completed)}
-              </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-3 border-t-2 border-dashed" style={{ borderColor: SERIES_COLORS.completionRate }} />
+              {hovered ? '完成率' : '期末完成率'} {(hovered ?? points[points.length - 1]).completionRate.toFixed(1)}%
             </span>
-            <span>
-              完成率{' '}
-              <span className="font-mono font-medium text-foreground">
-                {hovered.completionRate.toFixed(1)}%
-              </span>
-            </span>
-          </span>
-        ) : (
-          <span>悬停查看每日明细，点击查看当日新增项目</span>
+            {hovered && <span>完成 {formatNumber(hovered.completed)}</span>}
+          </>
         )}
       </div>
 
@@ -159,7 +130,7 @@ export function TrendChart({ points, rangeDays, onRangeChange, onDrillDay }: Tre
         </div>
       ) : (
         <svg
-          viewBox={`0 0 ${W} ${H}`}
+          viewBox={`0 0 ${Math.max(width, 220)} ${H}`}
           className="h-auto w-full select-none"
           role="img"
           aria-label="项目进度趋势图"
@@ -177,7 +148,7 @@ export function TrendChart({ points, rangeDays, onRangeChange, onDrillDay }: Tre
               <g key={tick}>
                 <line
                   x1={PADDING.left}
-                  x2={PADDING.left + PLOT_W}
+                  x2={PADDING.left + plotWidth}
                   y1={y}
                   y2={y}
                   stroke="var(--border)"
@@ -188,15 +159,15 @@ export function TrendChart({ points, rangeDays, onRangeChange, onDrillDay }: Tre
                   x={PADDING.left - 8}
                   y={y + 3}
                   textAnchor="end"
-                  style={{ fill: 'var(--muted-foreground)', fontSize: 10 }}
+                  style={{ fill: 'var(--muted-foreground)', fontSize: 11 }}
                 >
                   {formatNumber(Math.round((geometry.maxLeft * tick) / 4))}
                 </text>
                 <text
-                  x={PADDING.left + PLOT_W + 8}
+                  x={PADDING.left + plotWidth + 8}
                   y={y + 3}
                   textAnchor="start"
-                  style={{ fill: 'var(--muted-foreground)', fontSize: 10 }}
+                  style={{ fill: 'var(--muted-foreground)', fontSize: 11 }}
                 >
                   {tick * 25}%
                 </text>
@@ -210,7 +181,7 @@ export function TrendChart({ points, rangeDays, onRangeChange, onDrillDay }: Tre
               x={geometry.x(index)}
               y={H - 10}
               textAnchor="middle"
-              style={{ fill: 'var(--muted-foreground)', fontSize: 10 }}
+              style={{ fill: 'var(--muted-foreground)', fontSize: 11 }}
             >
               {ymdToShort(points[index]!.date)}
             </text>
@@ -288,23 +259,13 @@ export function TrendChart({ points, rangeDays, onRangeChange, onDrillDay }: Tre
           <rect
             x={PADDING.left}
             y={PADDING.top}
-            width={PLOT_W}
+            width={plotWidth}
             height={PLOT_H}
             fill="transparent"
             style={{ cursor: 'crosshair' }}
-            onMouseMove={(event) => {
-              const bounds = event.currentTarget.getBoundingClientRect();
-              if (bounds.width <= 0) return;
-              const ratio = Math.min(1, Math.max(0, (event.clientX - bounds.left) / bounds.width));
-              const index = Math.round(ratio * (points.length - 1));
-              setHoverIndex(index);
-            }}
+            onMouseMove={(event) => setHoverIndex(pointIndex(event))}
             onMouseLeave={() => setHoverIndex(null)}
-            onClick={() => {
-              if (hoverIndex !== null && points[hoverIndex]) {
-                onDrillDay(points[hoverIndex]!.date);
-              }
-            }}
+            onClick={(event) => onDrillDay(points[pointIndex(event)].date)}
           />
         </svg>
       )}
