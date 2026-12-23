@@ -10,17 +10,13 @@ import {
   projectsCreatedOn,
   projectsForKpi,
   projectsForStatus,
-  projectsForTeam,
 } from '../lib/dashboard';
 import type { LifecycleStatus, ProjectDto } from '../lib/types';
 import { formatPercent, formatTime } from '../lib/utils';
 import { Button } from '../components/ui/button';
-import { SectionCard } from '../components/ui/card';
 import { KpiCards, type KpiKey } from '../components/dashboard/kpi-cards';
 import { StatusDonut } from '../components/dashboard/status-donut';
 import { TrendChart } from '../components/dashboard/trend-chart';
-import { TeamBarChart } from '../components/dashboard/team-bar-chart';
-import { DelayedTable } from '../components/dashboard/delayed-table';
 import { DrilldownDialog } from '../components/dashboard/drilldown-dialog';
 import { ProjectDetailDialog } from '../components/dashboard/project-detail-dialog';
 
@@ -47,7 +43,6 @@ export function DashboardPage() {
   const { snapshot, initialLoading, syncing, error, lastSync, refresh, reload, mutate } =
     useDashboard(range);
 
-  const [teamFilter, setTeamFilter] = useState('');
   const [drilldown, setDrilldown] = useState<DrilldownState | null>(null);
   const [detailProject, setDetailProject] = useState<ProjectDto | null>(null);
   const [remindingIds, setRemindingIds] = useState<Set<string>>(new Set());
@@ -92,17 +87,6 @@ export function DashboardPage() {
     });
   };
 
-  const handleSelectTeam = (team: string) => {
-    if (!snapshot) return;
-    setTeamFilter(team);
-    const projects = projectsForTeam(snapshot, team);
-    setDrilldown({
-      title: `${team} · 项目明细`,
-      description: `共 ${projects.length} 个项目 · 已同步筛选延期项目明细表`,
-      projects,
-    });
-  };
-
   const handleTrendDay = (date: string) => {
     if (!snapshot) return;
     const projects = projectsCreatedOn(snapshot, date);
@@ -121,9 +105,6 @@ export function DashboardPage() {
       mutate((current) => ({
         ...current,
         projects: current.projects.map((item) =>
-          item.id === updated.id ? { ...item, ...updated } : item,
-        ),
-        delayedProjects: current.delayedProjects.map((item) =>
           item.id === updated.id ? { ...item, ...updated } : item,
         ),
       }));
@@ -164,9 +145,6 @@ export function DashboardPage() {
     );
   }
 
-  const longestDelay = snapshot.delayedProjects.reduce((max, p) => Math.max(max, p.delayDays), 0);
-  const unreminded = snapshot.delayedProjects.filter((p) => !p.lastRemindedAt).length;
-
   return (
     <div className="@container mx-auto max-w-[1680px] space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -205,7 +183,7 @@ export function DashboardPage() {
 
       <KpiCards overview={snapshot.overview} delayed={snapshot.delayedTotal} onSelect={handleKpiSelect} />
 
-      <div className="grid gap-3 @[710px]:grid-cols-[minmax(240px,1fr)_1.8fr] @[1060px]:grid-cols-[1fr_1.85fr_1.15fr]">
+      <div className="grid gap-3 @[710px]:grid-cols-[minmax(240px,1fr)_1.8fr]">
         <StatusDonut
           items={snapshot.statusDistribution}
           total={snapshot.overview.total}
@@ -217,28 +195,7 @@ export function DashboardPage() {
           onRangeChange={setRange}
           onDrillDay={handleTrendDay}
         />
-        <TeamBarChart teams={snapshot.teamLoad} onSelectTeam={handleSelectTeam} />
       </div>
-
-      <SectionCard
-        title="延期项目明细"
-        action={snapshot.delayedTotal > 0 && (
-          <div className="flex gap-3 text-xs text-muted-foreground">
-            <span>共 <strong className="text-foreground">{snapshot.delayedTotal}</strong> 个</span>
-            <span>最长延期 <strong className="text-amber-600 dark:text-amber-400">{longestDelay} 天</strong></span>
-            <span>未催办 <strong className="text-foreground">{unreminded}</strong> 个</span>
-          </div>
-        )}
-      >
-        <DelayedTable
-          projects={snapshot.delayedProjects}
-          teamFilter={teamFilter}
-          onTeamFilterChange={setTeamFilter}
-          remindingIds={remindingIds}
-          onRemind={(project) => void handleRemind(project)}
-          onSelectProject={setDetailProject}
-        />
-      </SectionCard>
 
       <DrilldownDialog
         open={Boolean(drilldown)}
@@ -290,12 +247,10 @@ function DashboardSkeleton() {
           />
         ))}
       </div>
-      <div className="grid gap-3 @[710px]:grid-cols-[minmax(240px,1fr)_1.8fr] @[1060px]:grid-cols-[1fr_1.85fr_1.15fr]">
+      <div className="grid gap-3 @[710px]:grid-cols-[minmax(240px,1fr)_1.8fr]">
         <div className="h-[350px] animate-pulse rounded-xl border border-border bg-card" />
         <div className="h-[350px] animate-pulse rounded-xl border border-border bg-card" />
-        <div className="h-[350px] animate-pulse rounded-xl border border-border bg-card @[710px]:col-span-2 @[1060px]:col-span-1" />
       </div>
-      <div className="h-[360px] animate-pulse rounded-xl border border-border bg-card" />
     </div>
   );
 }

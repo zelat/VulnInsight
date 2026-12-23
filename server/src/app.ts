@@ -34,8 +34,9 @@ import {
   toPublicProject,
   toUtcDate,
 } from './metrics.js';
-import { patchWorkflow, verifyRelease, workflowReportNames } from './patch-workflow.js';
-import { WorkflowError, WorkflowService } from './workflow-service.js';
+import { patchWorkflow, resolvePatchReview, verifyRelease, workflowReportNames } from './patch-workflow.js';
+import { buildRemediation } from './remediation.js';
+import { WorkflowError, WorkflowService, type PolicyCredentialSync } from './workflow-service.js';
 import { buildProjectContext } from './project-context.js';
 import { projectVersions, resolveVersion, writeProductVersion } from './product-versions.js';
 import { seedInitialAdmin } from './seed.js';
@@ -53,6 +54,7 @@ import {
   type LifecycleStatus,
   type OwnerProjectDto,
   type PipelineStage,
+  type ProductVersionDto,
   type ProjectDetailDto,
   type ProjectRow,
   type ReportPhase,
@@ -66,6 +68,7 @@ import {
   deleteArtifact,
   deleteWorkspace,
   ensureProjectWorkspace,
+  isPatchCoverageReportFile,
   isScanReportFile,
   listArtifacts,
   projectWorkspaceDir,
@@ -89,12 +92,13 @@ const PROJECT_STATUSES = new Set([
 
 const PROJECT_AI_SYSTEM_PROMPT = [
   '你是 VulnInsight 项目协作助手。请使用简体中文，根据本轮项目资料和当前项目工作区回答。',
-  '版本处理流程仅整理已有报告、补丁和验证记录，不执行扫描、远程操作或安装。',
+  '处理漏洞流程时请读取并遵循 vuln-patch-mg skill（workspace.patchSkillDir/SKILL.md），按当前版本目标执行漏洞扫描、报告分析、补丁制作、补丁覆盖与阻塞报告确认、补丁安装与复扫验证，不得跳过补丁覆盖与阻塞报告和用户确认环节。',
   '以 currentVersion 为当前版本，相关文件位置见 workspace。资料不足时明确说明，保护账号凭据。',
 ].join('\n');
 
 export interface AppOptions {
   isDshOwner?: (req: Request) => boolean;
+  resolveDshUser?: (req: Request) => { id: number; username: string; is_admin: number } | undefined;
   dbPath?: string;
   seed?: boolean;
   workspaceRoot?: string;
@@ -102,6 +106,7 @@ export interface AppOptions {
   connectorRegistry?: ConnectorRegistry;
   connectorRuntime?: ConnectorRuntime;
   now?: () => Date;
+  syncPolicyCredentials?: PolicyCredentialSync;
 }
 
 export interface AppContext {
@@ -348,7 +353,14 @@ export function createApp(options: AppOptions = {}): AppContext {
     console.warn('[connectors]', warning);
   }
   store.markInterruptedConnectorJobs(nowFn().toISOString(), '服务重启，任务已中断');
-  const workflowService = new WorkflowService({ store, workspaceRoot, ai, nativeChat: !!isDshOwner, now: nowFn });
+  const workflowService = new WorkflowService({
+    store,
+    workspaceRoot,
+    ai,
+    nativeChat: !!isDshOwner,
+    now: nowFn,
+    syncPolicyCredentials: options.syncPolicyCredentials,
+  });
   workflowService.markInterrupted();
   const app = express();
 
@@ -372,6 +384,14 @@ export function createApp(options: AppOptions = {}): AppContext {
 
   const resolveAuth = (req: Request): AuthInfo | null => {
     if (isDshOwner) {
+      if (options.resolveDshUser) {
+        const resolved = options.resolveDshUser(req);
+        if (!resolved) return null;
+        return {
+          user: { id: resolved.id, username: resolved.username, isAdmin: Boolean(resolved.is_admin) },
+          viaBearer: false,
+        };
+      }
       const owner = store.findUserByUsername('admin');
       if (!owner?.is_admin) return null;
       return { user: { ...toUserDto(owner), username: 'DSH' }, viaBearer: false };
@@ -412,6 +432,26 @@ export function createApp(options: AppOptions = {}): AppContext {
       return;
     }
     res.locals.auth = auth;
+    next();
+  };
+
+  const requireAuthBearer: RequestHandler = (req, res, next) => {
+    const bearer = bearerOf(req);
+    if (!bearer) {
+      res.status(401).json({ error: '该操作仅支持 Bearer 鉴权' });
+      return;
+    }
+    const payload = verified(bearer);
+    if (!payload) {
+      res.status(401).json({ error: '未登录或登录已过期' });
+      return;
+    }
+    const row = store.findUserById(payload.uid);
+    if (!row) {
+      res.status(401).json({ error: '未登录或登录已过期' });
+      return;
+    }
+    res.locals.auth = { user: toUserDto(row), viaBearer: true } satisfies AuthInfo;
     next();
   };
 
@@ -560,38 +600,78 @@ export function createApp(options: AppOptions = {}): AppContext {
     return 'other';
   };
 
+  const summarizeVersion = (
+    row: ProjectRow,
+    version: ProductVersionDto,
+    now: Date,
+    cached?: {
+      scans?: ReturnType<typeof syncScanRecords>;
+      flow?: ReturnType<typeof patchWorkflow>;
+      artifacts?: ReturnType<typeof listArtifacts>;
+    },
+  ) => {
+    const scans = cached?.scans ?? syncScanRecords(store, workspaceRoot, row, now, version.id);
+    const flow = cached && Object.hasOwn(cached, 'flow')
+      ? cached.flow
+      : patchWorkflow(workspaceRoot, row, version.id, scans);
+    if (flow && version.pipelineStage !== 'release') version.pipelineStage = flow.stage;
+    const artifacts = cached?.artifacts ?? listArtifacts(workspaceRoot, row.id, version.id);
+    const workflowNames = workflowReportNames(workspaceRoot, row, version.id);
+    const scanByFile = new Map(scans.map(scan => [scan.fileName, scan]));
+    const flowCoverage = flow && 'coverageReport' in flow
+      ? (flow as { coverageReport?: { name?: string } }).coverageReport
+      : undefined;
+    const coverageFile = flow
+      ? artifacts.reports.find(file => file.name === flowCoverage?.name)
+      : artifacts.reports.find(file => isPatchCoverageReportFile(file.name));
+    const reports = artifacts.reports.filter(file =>
+      file !== coverageFile && !isPatchCoverageReportFile(file.name));
+    const linkedPatches = new Set(store.listPatchLinks(row.id, version.id).map(link => link.patchFile));
+    const summary: VersionSummaryDto = {
+      versionId: version.id,
+      pipelineStage: version.pipelineStage,
+      workflowMessage: flow?.message,
+      reports: reports.map(file => ({
+        file,
+        phase: reportPhase(file.name, workflowNames),
+        scan: scanByFile.get(file.name),
+      })),
+      patches: [...artifacts.patches].sort((a, b) =>
+        Number(linkedPatches.has(b.name)) - Number(linkedPatches.has(a.name)) ||
+        b.updatedAt.localeCompare(a.updatedAt) || a.name.localeCompare(b.name)),
+      ...(coverageFile ? { coverageReport: coverageFile } : {}),
+    };
+    return { summary, flow, scans, artifacts };
+  };
+
+  const projectSessions = (projectId: string, versionId?: string) =>
+    store.listSessions(projectId).filter(session =>
+      session.kind !== 'workflow' &&
+      (!versionId || !session.versionId || session.versionId === versionId));
+
   const buildDetail = (row: ProjectRow, now: Date, requested: unknown): ProjectDetailDto => {
     const productVersions = projectVersions(store, workspaceRoot, row);
     const selectedVersionId = resolveVersion(productVersions, requested, false);
+    const selected = productVersions.find(version => version.id === selectedVersionId);
     const scans = selectedVersionId ? syncScanRecords(store, workspaceRoot, row, now, selectedVersionId) : [];
     const flow = selectedVersionId ? patchWorkflow(workspaceRoot, row, selectedVersionId, scans) : undefined;
-    const selected = productVersions.find(version => version.id === selectedVersionId);
-    if (flow && selected && selected.pipelineStage !== 'release') selected.pipelineStage = flow.stage;
     const artifacts = selectedVersionId
       ? listArtifacts(workspaceRoot, row.id, selectedVersionId) : { reports: [], patches: [] };
-    const versionSummaries: VersionSummaryDto[] = productVersions.map((version) => {
-      const isSelected = version.id === selectedVersionId;
-      const versionScans = isSelected ? scans : syncScanRecords(store, workspaceRoot, row, now, version.id);
-      const versionFlow = isSelected ? flow : patchWorkflow(workspaceRoot, row, version.id, versionScans);
-      if (!isSelected && versionFlow && version.pipelineStage !== 'release') version.pipelineStage = versionFlow.stage;
-      const versionArtifacts = isSelected ? artifacts : listArtifacts(workspaceRoot, row.id, version.id);
-      const workflowNames = workflowReportNames(workspaceRoot, row, version.id);
-      const scanByFile = new Map(versionScans.map(scan => [scan.fileName, scan]));
-      const linkedPatches = new Set(store.listPatchLinks(row.id, version.id).map(link => link.patchFile));
-      return {
-        versionId: version.id,
-        pipelineStage: version.pipelineStage,
-        workflowMessage: versionFlow?.message,
-        reports: versionArtifacts.reports.map(file => ({
-          file,
-          phase: reportPhase(file.name, workflowNames),
-          scan: scanByFile.get(file.name),
-        })),
-        patches: [...versionArtifacts.patches].sort((a, b) =>
-          Number(linkedPatches.has(b.name)) - Number(linkedPatches.has(a.name)) ||
-          b.updatedAt.localeCompare(a.updatedAt) || a.name.localeCompare(b.name)),
-      };
-    });
+    const selectedSummary = selected
+      ? summarizeVersion(row, selected, now, { scans, flow, artifacts })
+      : undefined;
+    const versionSummaries: VersionSummaryDto[] = productVersions.map((version) =>
+      version.id === selectedVersionId && selectedSummary
+        ? selectedSummary.summary
+        : summarizeVersion(row, version, now).summary);
+    if (selected) {
+      workflowService.syncProgress(
+        row.id,
+        selected.id,
+        flow?.message,
+        selected.pipelineStage === 'release',
+      );
+    }
     return {
       project: ownerProjectDto(row, toUtcDate(now)),
       productVersions,
@@ -601,8 +681,9 @@ export function createApp(options: AppOptions = {}): AppContext {
       artifacts,
       patchLinks: selectedVersionId ? store.listPatchLinks(row.id, selectedVersionId) : [],
       versionSummaries,
+      ...(selectedVersionId ? { remediation: buildRemediation(workspaceRoot, row.id, selectedVersionId) } : {}),
       versions: store.listVersions(row.id),
-      sessions: store.listSessions(row.id),
+      sessions: projectSessions(row.id, selectedVersionId || undefined),
       ...(selectedVersionId ? { workflow: workflowService.state(row.id, selectedVersionId) } : {}),
       connectorJobs: store.listConnectorJobsByProject(row.id).map(jobDto),
     };
@@ -718,10 +799,20 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(409).json({ error: '用户名已存在' });
       return;
     }
+    if (body.workbench === true && (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '') ||
+        (req.headers.origin && !/^http:\/\/127\.0\.0\.1:\d+$/.test(req.headers.origin)))) {
+      res.status(403).json({ error: '工作台仅限本机访问' });
+      return;
+    }
     const isAdmin = store.countUsers() === 0;
+    const workbench = body.workbench === true || !isAdmin;
     const row = store.createUser(username, hashPassword(password), isAdmin, nowFn().toISOString());
-    const token = issueSession(req, res, row);
-    res.status(201).json({ token, user: toUserDto(row) });
+    const token = issueSession(req, res, row, workbench);
+    res.status(201).json({
+      token,
+      user: toUserDto(row),
+      workbenchPort: workbench ? Number(process.env.DSH_WEB_PORT || 3080) : undefined,
+    });
   });
 
   app.post('/api/auth/login', (req, res) => {
@@ -733,13 +824,14 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(401).json({ error: '用户名或密码错误' });
       return;
     }
-    // Only an explicitly provisioned database administrator may own the DSH host.
-    const workbench = body.workbench === true && Boolean(row.is_admin);
-    if (workbench && (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '') ||
+    if (body.workbench === true && (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '') ||
         (req.headers.origin && !/^http:\/\/127\.0\.0\.1:\d+$/.test(req.headers.origin)))) {
       res.status(403).json({ error: '工作台仅限本机访问' });
       return;
     }
+    // Any authenticated project account may enter the shared DSH workbench;
+    // ordinary accounts enter it by default so AI collaboration is native DSH.
+    const workbench = body.workbench === true || !row.is_admin;
     if (row.must_change_password || (workbench && password === 'Admin@12345')) {
       const replacement = body.newPassword;
       if (typeof replacement !== 'string' || replacement.trim().length < 12 || replacement === password) {
@@ -769,11 +861,10 @@ export function createApp(options: AppOptions = {}): AppContext {
   // ---- user projects ----
 
   app.get('/api/user/projects', requireAuth, (_req, res) => {
-    const auth = res.locals.auth as AuthInfo;
     const today = toUtcDate(nowFn());
-    const versionNumbers = store.listVersionNumbers(auth.user.id);
+    const versionNumbers = store.listVersionNumbers();
     const projects = store
-      .listProjectsByUser(auth.user.id)
+      .listAllProjects()
       .map(row => ({ ...ownerProjectDto(row, today), versionNumbers: versionNumbers.get(row.id) ?? [] }));
     res.setHeader('Cache-Control', 'no-store');
     res.json({ projects });
@@ -848,7 +939,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '缺少项目 id' });
       return;
     }
-    const existing = store.findProjectByUser(id, auth.user.id);
+    const existing = store.findProject(id);
     if (!existing) {
       res.status(404).json({ error: '项目不存在' });
       return;
@@ -928,7 +1019,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '缺少项目 id' });
       return;
     }
-    const row = store.findProjectByUser(id, auth.user.id);
+    const row = store.findProject(id);
     if (!row) {
       res.status(404).json({ error: '项目不存在' });
       return;
@@ -941,7 +1032,7 @@ export function createApp(options: AppOptions = {}): AppContext {
     app.post(`/api/user/projects/versions/${action}`, requireAuth, (req, res) => {
       const body = (req.body ?? {}) as Record<string, unknown>;
       const projectId = typeof body.projectId === 'string' ? body.projectId : '';
-      const project = store.findProjectByUser(projectId, (res.locals.auth as AuthInfo).user.id);
+      const project = store.findProject(projectId);
       if (!project) {
         res.status(404).json({ error: '项目不存在' });
         return;
@@ -954,7 +1045,7 @@ export function createApp(options: AppOptions = {}): AppContext {
   app.post('/api/user/projects/versions/stage', requireAuth, (req, res) => {
     const body = req.body ?? {};
     const user = (res.locals.auth as AuthInfo).user;
-    const project = store.findProjectByUser(String(body.projectId ?? ''), user.id);
+    const project = store.findProject(String(body.projectId ?? ''));
     if (!project) throw new WorkspaceError('项目不存在', 404);
     if (typeof body.versionId !== 'string' || !body.versionId) throw new WorkspaceError('请指定项目版本');
     const stage = typeof body.pipelineStage === 'string' ? normalizePipelineStage(body.pipelineStage) : null;
@@ -968,6 +1059,9 @@ export function createApp(options: AppOptions = {}): AppContext {
       const now = nowFn().toISOString();
       store.transaction(() => {
         store.setProductVersionStage(project.id, current.id, stage, now);
+        if (stage === 'release') {
+          workflowService.complete(project.id, current.id, '漏洞处理流程已完成并发布', now);
+        }
         store.addVersion(project.id, user.id, {
           action: 'stage', productVersionId: current.id, stage, status: project.status,
           note: `流程阶段更新为「${PIPELINE_STAGE_LABELS[stage]}」`, createdAt: now,
@@ -986,7 +1080,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '缺少项目 id' });
       return;
     }
-    const row = store.findProjectByUser(id, auth.user.id);
+    const row = store.findProject(id);
     if (!row) {
       res.status(404).json({ error: '项目不存在' });
       return;
@@ -999,7 +1093,7 @@ export function createApp(options: AppOptions = {}): AppContext {
 
   app.post('/api/user/projects/scans/labels', requireAuth, (req, res) => {
     const body = req.body ?? {};
-    const project = store.findProjectByUser(String(body.projectId ?? ''), (res.locals.auth as AuthInfo).user.id);
+    const project = store.findProject(String(body.projectId ?? ''));
     if (!project) throw new WorkspaceError('项目不存在', 404);
     const versionId = versionFor(project, body.versionId);
     const scan = store.findScan(String(body.scanId ?? ''));
@@ -1032,7 +1126,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '缺少项目或扫描记录 id' });
       return;
     }
-    const project = store.findProjectByUser(projectId, auth.user.id);
+    const project = store.findProject(projectId);
     if (!project) {
       res.status(404).json({ error: '项目不存在' });
       return;
@@ -1079,7 +1173,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '缺少文件内容' });
       return;
     }
-    const project = store.findProjectByUser(projectId, auth.user.id);
+    const project = store.findProject(projectId);
     if (!project) {
       res.status(404).json({ error: '项目不存在' });
       return;
@@ -1108,7 +1202,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '缺少文件参数' });
       return;
     }
-    const project = store.findProjectByUser(projectId, auth.user.id);
+    const project = store.findProject(projectId);
     if (!project) {
       res.status(404).json({ error: '项目不存在' });
       return;
@@ -1147,7 +1241,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '缺少文件参数' });
       return;
     }
-    const project = store.findProjectByUser(projectId, auth.user.id);
+    const project = store.findProject(projectId);
     if (!project) {
       res.status(404).json({ error: '项目不存在' });
       return;
@@ -1174,7 +1268,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '缺少补丁或报告文件' });
       return;
     }
-    const project = store.findProjectByUser(projectId, auth.user.id);
+    const project = store.findProject(projectId);
     if (!project) {
       res.status(404).json({ error: '项目不存在' });
       return;
@@ -1204,7 +1298,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '缺少关联记录参数' });
       return;
     }
-    const project = store.findProjectByUser(projectId, auth.user.id);
+    const project = store.findProject(projectId);
     if (!project) {
       res.status(404).json({ error: '项目不存在' });
       return;
@@ -1225,7 +1319,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '缺少项目 id' });
       return;
     }
-    const project = store.findProjectByUser(projectId, auth.user.id);
+    const project = store.findProject(projectId);
     if (!project) {
       res.status(404).json({ error: '项目不存在' });
       return;
@@ -1262,6 +1356,7 @@ export function createApp(options: AppOptions = {}): AppContext {
         store.addPatchLink(project.id, safePatch, safeReport, nowIso, versionId);
       }
       store.setProductVersionStage(project.id, versionId, 'release', nowIso);
+      workflowService.complete(project.id, versionId, '漏洞处理流程已完成并发布', nowIso);
       // Preserve the project-level completion used by the dashboard and older API clients.
       const updated = store.updateProject(project.id, auth.user.id, {
         status: 'patch_released',
@@ -1289,7 +1384,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '缺少项目 id' });
       return;
     }
-    const project = store.findProjectByUser(id, auth.user.id);
+    const project = store.findProject(id);
     if (!project) {
       res.status(404).json({ error: '项目不存在' });
       return;
@@ -1300,16 +1395,17 @@ export function createApp(options: AppOptions = {}): AppContext {
   app.get('/api/user/projects/sessions', requireAuth, (req, res) => {
     const auth = res.locals.auth as AuthInfo;
     const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    const versionId = typeof req.query.versionId === 'string' ? req.query.versionId.trim() : '';
     if (!id) {
       res.status(400).json({ error: '缺少项目 id' });
       return;
     }
-    const project = store.findProjectByUser(id, auth.user.id);
+    const project = store.findProject(id);
     if (!project) {
       res.status(404).json({ error: '项目不存在' });
       return;
     }
-    res.json({ sessions: store.listSessions(project.id) });
+    res.json({ sessions: projectSessions(project.id, versionId || undefined) });
   });
 
   app.get('/api/user/sessions/messages', requireAuth, (req, res) => {
@@ -1320,7 +1416,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       return;
     }
     const session = store.findSession(sessionId);
-    if (!session || session.userId !== auth.user.id) {
+    if (!session) {
       res.status(404).json({ error: '会话不存在' });
       return;
     }
@@ -1550,7 +1646,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '缺少项目 id' });
       return;
     }
-    const project = store.findProjectByUser(projectId, auth.user.id);
+    const project = store.findProject(projectId);
     if (!project) {
       res.status(404).json({ error: '项目不存在' });
       return;
@@ -1638,7 +1734,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '缺少项目 id' });
       return;
     }
-    const project = store.findProjectByUser(projectId, auth.user.id);
+    const project = store.findProject(projectId);
     if (!project) {
       res.status(404).json({ error: '项目不存在' });
       return;
@@ -1684,7 +1780,7 @@ export function createApp(options: AppOptions = {}): AppContext {
 
   // ---- admin dashboard ----
 
-  app.get('/api/admin/projects/dashboard', requireAdmin, (req, res) => {
+  app.get('/api/admin/projects/dashboard', requireAuth, (req, res) => {
     const rangeRaw = req.query.range;
     const rangeDays = rangeRaw === '90' ? 90 : 30;
     const now = nowFn();
@@ -1717,8 +1813,8 @@ export function createApp(options: AppOptions = {}): AppContext {
     res.json({ project: projectDto(row, toUtcDate(now)) });
   };
 
-  app.get('/api/admin/projects/remind', isDshOwner ? requireAdmin : requireAdminBearer, remindHandler);
-  app.post('/api/admin/projects/remind', isDshOwner ? requireAdmin : requireAdminBearer, remindHandler);
+  app.get('/api/admin/projects/remind', isDshOwner ? requireAdmin : requireAuthBearer, remindHandler);
+  app.post('/api/admin/projects/remind', isDshOwner ? requireAdmin : requireAuthBearer, remindHandler);
 
   const settingsHandler: RequestHandler = async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -1836,7 +1932,7 @@ export function createApp(options: AppOptions = {}): AppContext {
   app.post('/api/user/projects/version-sessions', requireAuth, (req, res) => {
     const { projectId, versionId, sessionId } = req.body ?? {};
     const user = (res.locals.auth as AuthInfo).user;
-    const project = typeof projectId === 'string' && store.findProjectByUser(projectId, user.id);
+    const project = typeof projectId === 'string' && store.findProject(projectId);
     if (!project || !store.listProductVersions(project.id).some(v => v.id === versionId)) {
       return res.status(404).json({ error: '版本不存在' });
     }
@@ -1853,7 +1949,7 @@ export function createApp(options: AppOptions = {}): AppContext {
   app.post('/api/user/projects/ai-version', requireAuth, (req, res) => {
     const { projectId, versionId } = req.body ?? {};
     const user = (res.locals.auth as AuthInfo).user;
-    const project = typeof projectId === 'string' && store.findProjectByUser(projectId, user.id);
+    const project = typeof projectId === 'string' && store.findProject(projectId);
     if (!project) {
       res.status(404).json({ error: '项目不存在' });
       return;
@@ -1889,7 +1985,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: '缺少项目 id' });
       return null;
     }
-    const project = store.findProjectByUser(projectId, auth.user.id);
+    const project = store.findProject(projectId);
     if (!project) {
       res.status(404).json({ error: '项目不存在' });
       return null;
@@ -1909,7 +2005,65 @@ export function createApp(options: AppOptions = {}): AppContext {
       const scope = workflowScope(req, res);
       if (!scope) return;
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ workflow: workflowService.state(scope.project.id, scope.version.id) });
+      const progress = summarizeVersion(scope.project, scope.version, nowFn());
+      const workflow = workflowService.syncProgress(
+        scope.project.id,
+        scope.version.id,
+        progress.flow?.message,
+        scope.version.pipelineStage === 'release',
+      );
+      res.json({
+        workflow,
+        summary: progress.summary,
+        patchWorkflow: progress.flow,
+        scans: progress.scans,
+        artifacts: progress.artifacts,
+        remediation: buildRemediation(workspaceRoot, scope.project.id, scope.version.id),
+      });
+    } catch (error) {
+      workflowError(res, error);
+    }
+  });
+
+  app.post('/api/user/projects/workflow/patch-review', requireAuth, (req, res) => {
+    try {
+      const scope = workflowScope(req, res);
+      if (!scope) return;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const action = body.action === 'accept' || body.action === 'rework' ? body.action : null;
+      if (!action) throw new WorkspaceError('请选择确认接收当前补丁或指出补丁不足', 400);
+      const feedback = typeof body.feedback === 'string' ? body.feedback : '';
+      const now = nowFn();
+      const resolved = resolvePatchReview(
+        workspaceRoot,
+        scope.project,
+        scope.version.id,
+        action,
+        feedback,
+        now.toISOString(),
+      );
+      const progress = summarizeVersion(scope.project, scope.version, now);
+      const workflow = workflowService.syncProgress(
+        scope.project.id,
+        scope.version.id,
+        progress.flow?.message,
+        false,
+      );
+      const prompt = workflowService.reviewPrompt(
+        scope.project,
+        scope.version,
+        action,
+        feedback,
+        resolved.state.patchReview?.patch ?? '',
+        now,
+      );
+      res.json({
+        workflow,
+        patchWorkflow: progress.flow,
+        summary: progress.summary,
+        prompt,
+        action,
+      });
     } catch (error) {
       workflowError(res, error);
     }
@@ -1976,13 +2130,13 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(400).json({ error: 'sessionId 格式无效' });
       return;
     }
-    const project = store.findProjectByUser(projectId, auth.user.id);
+    const project = store.findProject(projectId);
     if (!project) {
       res.status(404).json({ error: '项目不存在' });
       return;
     }
     let session = rawSessionId ? store.findSession(rawSessionId) : undefined;
-    if (rawSessionId && (!session || session.projectId !== project.id || session.userId !== auth.user.id)) {
+    if (rawSessionId && (!session || session.projectId !== project.id)) {
       res.status(404).json({ error: '会话不存在' });
       return;
     }

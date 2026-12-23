@@ -1,12 +1,11 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 
-// Only workbench owners may register projects with the local DSH host.
+// Shared project workspaces are available to every authenticated workbench account.
 export function projectWorkspaceSync(db, registry, root) {
   const projects = db.prepare(`
     SELECT p.id, p.name, p.user_id FROM portal_projects p
-    JOIN portal_users u ON u.id = p.user_id
-    WHERE u.is_admin = 1 ORDER BY p.created_at
+    ORDER BY p.created_at
   `);
   const managed = new Map();
   return async () => {

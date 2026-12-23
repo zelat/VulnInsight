@@ -4,6 +4,12 @@ export function shanghaiDay(now = new Date()) {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now);
 }
 
+function previousDay(day: string) {
+  const date = new Date(day + 'T00:00:00Z');
+  date.setUTCDate(date.getUTCDate() - 1);
+  return date.toISOString().slice(0, 10);
+}
+
 function formatLike(raw: unknown, day: string) {
   if (typeof raw !== 'string') throw new Error('策略日期格式不支持');
   const [year, month, date] = day.split('-');
@@ -49,15 +55,16 @@ export function patchCutoffs(original: unknown, day: string) {
 
 type DynamicPlugins = { joinOperator?: string; filters?: Array<Record<string, unknown>>; [key: string]: unknown };
 type Policy = { uuid?: string; template_uuid?: string; 'dynamic-plugins'?: DynamicPlugins };
-export async function updateToday(read: () => Promise<Policy>, write: (body: unknown) => Promise<unknown>) {
+export async function updatePreviousDayCutoff(read: () => Promise<Policy>, write: (body: unknown) => Promise<unknown>) {
   const today = shanghaiDay();
+  const cutoff = previousDay(today);
   const policy = await read();
   const uuid = policy.uuid ?? policy.template_uuid;
   const dynamicPlugins = policy['dynamic-plugins'];
   if (!uuid || !dynamicPlugins || !Array.isArray(dynamicPlugins.filters)) {
     throw new Error('策略 4 未返回可编辑的动态插件设置');
   }
-  const { value: updated, kinds } = patchPolicyCutoffs(dynamicPlugins, today);
+  const { value: updated, kinds } = patchPolicyCutoffs(dynamicPlugins, cutoff);
   const changed = !isDeepStrictEqual(updated, dynamicPlugins);
   if (changed) await write({ uuid, dynamicPluginFilters: updated });
   const current = await read();
@@ -67,10 +74,12 @@ export async function updateToday(read: () => Promise<Policy>, write: (body: unk
   }
   return {
     policy_id: 4,
-    published_through: kinds.includes('published') ? today : null,
-    modified_through: kinds.includes('modified') ? today : null,
+    published_through: kinds.includes('published') ? cutoff : null,
+    modified_through: kinds.includes('modified') ? cutoff : null,
     updated_cutoffs: kinds,
     verified: true,
     changed
   };
 }
+
+export const updateToday = updatePreviousDayCutoff;

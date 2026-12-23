@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   ArrowLeft,
   FolderOpen,
@@ -22,6 +23,7 @@ import {
   pauseVersionWorkflow,
   releaseProject,
   resumeVersionWorkflow,
+  reviewPatchWorkflow,
   selectProjectAiVersion,
   versionSessions,
   startVersionWorkflow,
@@ -36,12 +38,13 @@ import type {
   ProjectDetailDto,
   PipelineStage,
   ProductVersionDto,
+  VersionSummaryDto,
   VersionWorkflowStatus,
 } from '../lib/types';
 import { cn } from '../lib/utils';
 import { navigate } from '../hooks/useHashRoute';
 
-export const WORKFLOW_STATUS_POLL_INTERVAL_MS = 10 * 60 * 1000;
+export const WORKFLOW_STATUS_POLL_INTERVAL_MS = 5 * 1000;
 const STOP_POLLING_WORKFLOW_STATUSES = new Set<string>(['completed', 'failed', 'cancelled', 'canceled']);
 import { Button } from '../components/ui/button';
 import { StatusBadge } from '../components/ui/badge';
@@ -56,6 +59,7 @@ import {
 import { ProjectOverview } from '../components/projects/project-overview';
 import { ProjectAiPanel } from '../components/projects/project-ai-panel';
 import { VersionManagementList } from '../components/projects/version-management-list';
+import { RemediationDashboard } from '../components/projects/remediation-dashboard';
 
 interface ProjectDetailPageProps {
   projectId: string;
@@ -73,9 +77,12 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
   const sections = [
     { name: '项目概览', icon: LayoutDashboard },
     { name: '版本列表', icon: FolderOpen },
+    { name: '版本详情', icon: Activity },
     { name: 'AI 协作', icon: MessagesSquare },
   ] as const;
   const [section, setSection] = useState<(typeof sections)[number]['name']>('项目概览');
+  const [openingVersionId, setOpeningVersionId] = useState<string | null>(null);
+  const openingVersionRef = useRef<string | null>(null);
   const [detail, setDetail] = useState<ProjectDetailDto | null>(null);
   const [versionDialog, setVersionDialog] = useState<ProductVersionDto | 'new' | null>(null);
   const selectedId = useRef<string | null>(null);
@@ -88,7 +95,6 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
   const [stageBusy, setStageBusy] = useState<PipelineStage | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
-  const [preview, setPreview] = useState<{ name: string; html: string } | null>(null);
   const [releaseOpen, setReleaseOpen] = useState(false);
   const [releaseBusy, setReleaseBusy] = useState(false);
   const [workflowAction, setWorkflowAction] = useState<VersionWorkflowAction | null>(null);
@@ -98,6 +104,12 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
     prompt: string;
     purpose: 'start' | 'pause' | 'resume';
   } | null>(null);
+  const [patchReviewOpen, setPatchReviewOpen] = useState(false);
+  const [patchReviewChoice, setPatchReviewChoice] = useState<'accept' | 'rework'>('accept');
+  const [patchReviewFeedback, setPatchReviewFeedback] = useState('');
+  const [patchReviewBusy, setPatchReviewBusy] = useState(false);
+  const [patchReviewError, setPatchReviewError] = useState<string | null>(null);
+  const autoOpenedReview = useRef<string | null>(null);
   const aiPanelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setNotice(null);
@@ -113,7 +125,6 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
         if (requestId.current !== request) return;
         if (selectedId.current !== data.selectedVersionId) {
           setReleaseOpen(false);
-          setPreview(null);
         }
         selectedId.current = data.selectedVersionId;
         setDetail(data);
@@ -137,19 +148,36 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
     void load();
   }, [load]);
 
+  const versionId = detail?.selectedVersionId ?? '';
+
   const reloadSessions = useCallback(async () => {
     try {
-      const sessions = await fetchProjectSessions(projectId);
+      const sessions = await fetchProjectSessions(projectId, versionId);
       setDetail((current) => (current ? { ...current, sessions } : current));
     } catch {
       // sessions refresh is best-effort; chat itself already showed the result
     }
-  }, [projectId]);
+  }, [projectId, versionId]);
 
   const project = detail?.project;
-  const versionId = detail?.selectedVersionId ?? '';
   const selectedVersion = detail?.productVersions.find(v => v.id === versionId);
-  const versionBusy = refreshing || Boolean(nativePromptRequest || stageBusy || releaseBusy || confirmBusy || workflowAction);
+  const versionBusy = refreshing || openingVersionId !== null ||
+    Boolean(nativePromptRequest || stageBusy || releaseBusy || confirmBusy || workflowAction || patchReviewBusy);
+  const pendingReview = detail?.patchWorkflow?.review?.status === 'pending' ? detail.patchWorkflow.review : undefined;
+  const reviewKey = pendingReview ? `${versionId}:${pendingReview.patch}:${pendingReview.at}` : '';
+
+  useEffect(() => {
+    if (!pendingReview) {
+      autoOpenedReview.current = null;
+      return;
+    }
+    if (autoOpenedReview.current === reviewKey) return;
+    autoOpenedReview.current = reviewKey;
+    setPatchReviewChoice('accept');
+    setPatchReviewFeedback('');
+    setPatchReviewError(null);
+    setPatchReviewOpen(true);
+  }, [pendingReview, reviewKey]);
 
   useEffect(() => {
     if (section !== '版本列表' || loading || versionBusy || versionDialog || confirm || releaseOpen) return;
@@ -166,6 +194,42 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
     let timer: number | undefined;
     let lastRevision = detail.workflow?.revision ?? 0;
     let lastStatus: VersionWorkflowStatus = detail.workflow?.status ?? 'idle';
+    let lastProgressKey = '';
+    let lastRemediationKey = '';
+    const remediationKey = (snapshot: ProjectDetailDto['remediation']) => snapshot
+      ? JSON.stringify({
+          versionId: snapshot.versionId,
+          available: snapshot.available,
+          baseline: snapshot.baseline
+            ? [snapshot.baseline.scanId, snapshot.baseline.total, snapshot.baseline.vulnerabilities.length]
+            : null,
+          rescans: snapshot.rescans.map(scan => [scan.phase, scan.scanId, scan.total, scan.vulnerabilities.length]),
+          chart: snapshot.chart,
+          coverage: snapshot.coverage,
+          unfixed: snapshot.unfixed.map(item => [item.id, item.severity, item.count, item.reason]),
+        })
+      : '';
+    const progressKey = (summary: VersionSummaryDto) =>
+      JSON.stringify({
+        stage: summary.pipelineStage,
+        message: summary.workflowMessage ?? '',
+        reports: summary.reports.map(report => [
+          report.file.name,
+          report.file.updatedAt,
+          report.file.size,
+          report.phase,
+          report.scan?.id,
+          report.scan?.scanDate,
+          report.scan?.startedAt,
+          report.scan?.finishedAt,
+          report.scan?.totalFindings,
+          report.scan?.severity,
+        ]),
+        patches: summary.patches.map(patch => [patch.name, patch.updatedAt, patch.size]),
+        coverageReport: summary.coverageReport
+          ? [summary.coverageReport.name, summary.coverageReport.updatedAt, summary.coverageReport.size]
+          : null,
+      });
     const stopPolling = () => {
       if (timer === undefined) return;
       window.clearInterval(timer);
@@ -175,19 +239,44 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
       if (inFlight || cancelled) return;
       inFlight = true;
       try {
-        const next = await fetchVersionWorkflowStatus(projectId, workflowVersionId);
+        const snapshot = await fetchVersionWorkflowStatus(projectId, workflowVersionId);
         if (cancelled) return;
-        if (next.revision === lastRevision && next.status === lastStatus) return;
+        const next = snapshot.workflow;
+        const summary = snapshot.summary;
+        const nextProgressKey = summary ? progressKey(summary) : '';
+        const workflowChanged = next.revision !== lastRevision || next.status !== lastStatus;
+        const progressChanged = Boolean(summary) && nextProgressKey !== lastProgressKey;
+        const remediation = snapshot.remediation;
+        const nextRemediationKey = remediationKey(remediation);
+        const remediationChanged = Boolean(remediation) && nextRemediationKey !== lastRemediationKey;
+        if (!workflowChanged && !progressChanged && !remediationChanged) return;
         lastRevision = next.revision;
         lastStatus = next.status;
+        lastProgressKey = nextProgressKey;
+        if (remediation) lastRemediationKey = nextRemediationKey;
         setDetail(current => {
           if (!current || current.selectedVersionId !== workflowVersionId) return current;
-          return { ...current, workflow: next };
+          const updated = { ...current, workflow: next };
+          if (summary) {
+            updated.versionSummaries = current.versionSummaries?.some(item => item.versionId === workflowVersionId)
+              ? current.versionSummaries.map(item => item.versionId === workflowVersionId ? summary : item)
+              : [...(current.versionSummaries ?? []), summary];
+            updated.productVersions = current.productVersions.map(version =>
+              version.id === workflowVersionId
+                ? { ...version, pipelineStage: summary.pipelineStage }
+                : version);
+            if (Object.hasOwn(snapshot, 'patchWorkflow')) updated.patchWorkflow = snapshot.patchWorkflow;
+            if (snapshot.scans) updated.scans = snapshot.scans;
+            if (snapshot.artifacts) updated.artifacts = snapshot.artifacts;
+          }
+          if (remediation && remediation.versionId === current.selectedVersionId) {
+            updated.remediation = remediation;
+          }
+          return updated;
         });
-        if (STOP_POLLING_WORKFLOW_STATUSES.has(next.status) || next.status !== 'running') {
-          stopPolling();
-        }
-        if (next.status !== 'running') {
+        const terminal = STOP_POLLING_WORKFLOW_STATUSES.has(next.status) || next.status !== 'running';
+        if (terminal) stopPolling();
+        if (terminal || summary?.pipelineStage === 'release') {
           void load(true, workflowVersionId);
         }
       } catch {
@@ -202,7 +291,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
       cancelled = true;
       stopPolling();
     };
-  }, [projectId, detail?.selectedVersionId, detail?.workflow?.status, load, reloadSessions]);
+  }, [projectId, detail?.selectedVersionId, detail?.workflow?.status, load]);
 
   const handleWorkflowAction = async (action: VersionWorkflowAction) => {
     if (!selectedVersion || workflowAction) return;
@@ -260,6 +349,63 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
       });
     } finally {
       setWorkflowAction(null);
+    }
+  };
+
+  const handlePatchReviewSubmit = async () => {
+    if (!selectedVersion || !detail?.patchWorkflow?.review || patchReviewBusy) return;
+    const targetVersionId = selectedVersion.id;
+    const versionNumber = selectedVersion.number;
+    const feedback = patchReviewFeedback.trim();
+    if (patchReviewChoice === 'rework' && !feedback) {
+      setPatchReviewError('请填写当前补丁存在的不足与缺失内容');
+      return;
+    }
+    setPatchReviewBusy(true);
+    setPatchReviewError(null);
+    try {
+      const result = await reviewPatchWorkflow(
+        projectId,
+        targetVersionId,
+        patchReviewChoice,
+        patchReviewChoice === 'rework' ? feedback : '',
+      );
+      setDetail(current => {
+        if (!current || current.selectedVersionId !== targetVersionId) return current;
+        const updated = { ...current, workflow: result.workflow };
+        if (result.patchWorkflow) updated.patchWorkflow = result.patchWorkflow;
+        if (result.summary) {
+          updated.versionSummaries = current.versionSummaries?.some(item => item.versionId === targetVersionId)
+            ? current.versionSummaries.map(item => item.versionId === targetVersionId ? result.summary! : item)
+            : [...(current.versionSummaries ?? []), result.summary];
+          updated.productVersions = current.productVersions.map(version =>
+            version.id === targetVersionId
+              ? { ...version, pipelineStage: result.summary!.pipelineStage }
+              : version);
+        }
+        return updated;
+      });
+      setPatchReviewOpen(false);
+      setPatchReviewFeedback('');
+      const requestId = crypto.randomUUID();
+      setSection('AI 协作');
+      if (nativeChat) {
+        setNativePromptRequest({ id: requestId, prompt: result.prompt, purpose: 'resume' });
+      } else {
+        setStandalonePrompt({ id: requestId, prompt: result.prompt });
+      }
+      setNotice({
+        kind: 'success',
+        text: patchReviewChoice === 'accept'
+          ? `已确认接收版本「${versionNumber}」的补丁，流程将继续执行漏洞修复与复扫`
+          : `已将版本「${versionNumber}」的补丁退回补丁制作，AI 将根据补充内容重新制作`,
+      });
+    } catch (err) {
+      setPatchReviewError(
+        err instanceof ApiError || err instanceof Error ? err.message : '提交补丁确认结果失败，请稍后重试',
+      );
+    } finally {
+      setPatchReviewBusy(false);
     }
   };
 
@@ -350,6 +496,20 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
     setNotice(null);
     void load(true, id);
   };
+  const openVersionDetail = (id: string) => {
+    if (openingVersionRef.current || versionBusy) return;
+    setNotice(null);
+    setSection('版本详情');
+    if (id === versionId) return;
+    openingVersionRef.current = id;
+    setOpeningVersionId(id);
+    void load(true, id).then(() => {
+      if (selectedId.current !== id) setSection('版本列表');
+    }).finally(() => {
+      if (openingVersionRef.current === id) openingVersionRef.current = null;
+      setOpeningVersionId(current => (current === id ? null : current));
+    });
+  };
   const requestDeleteVersion = (version: ProductVersionDto) => {
     setConfirm({
       title: '删除版本',
@@ -375,27 +535,6 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
       setNotice({ kind: 'error', text: err instanceof ApiError ? err.message : '更新流程阶段失败' });
     } finally {
       setStageBusy(null);
-    }
-  };
-
-  const openArtifact = async (kind: 'report' | 'patch', name: string, targetVersionId = versionId) => {
-    setNotice(null);
-    try {
-      const { blob, contentType } = await fetchArtifactBlob(projectId, targetVersionId, kind, name, true);
-      if (kind === 'report' && /\.html?$/i.test(name)) {
-        const html = await blob.text();
-        setPreview({ name, html });
-        return;
-      }
-      const typed = new Blob([blob], { type: contentType || blob.type });
-      const url = URL.createObjectURL(typed);
-      window.open(url, '_blank', 'noopener,noreferrer');
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : '打开产物文件失败',
-      });
     }
   };
 
@@ -475,20 +614,15 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
     );
   }
 
-  const versionManager = {
-    versions: detail.productVersions,
-    selectedId: versionId,
-    busy: versionBusy,
-    onSelect: selectVersion,
-    onEdit: setVersionDialog,
-    onDelete: requestDeleteVersion,
-  };
+  const openingVersion = openingVersionId
+    ? detail.productVersions.find(version => version.id === openingVersionId)
+    : undefined;
   const flow = detail.patchWorkflow;
   const reports = detail.artifacts.reports;
   const patches = detail.artifacts.patches;
 
   return (
-    <div className="@container space-y-3">
+    <div className="@container min-w-0 max-w-full space-y-3">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 w-full items-center gap-3 @lg:flex-1">
           <Button variant="outline" size="iconSm" onClick={() => navigate('#/projects')}
@@ -566,7 +700,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
           ))}
         </div>
         <div className="flex min-w-0 items-center justify-end gap-2 @min-[760px]:pb-1">
-          {nativeChat && section === 'AI 协作' && versionId && (
+          {section === 'AI 协作' && versionId && (
             <label className="mr-auto flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
               <span className="shrink-0">版本</span>
               <select aria-label="AI 协作版本" value={versionId} disabled={versionBusy}
@@ -587,36 +721,57 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
       </div>
 
       {section === '项目概览' && (
-        <ProjectOverview detail={detail} versionManager={versionManager}
-          onEditEnvironment={() => setEditing('environment')} />
+        <ProjectOverview detail={detail} onEditEnvironment={() => setEditing('environment')} />
       )}
 
       {section === '版本列表' && (
-        <div className="space-y-3">
-          {selectedVersion && (
-            <div className="space-y-2">
+        <div inert={refreshing} className="min-w-0 max-w-full">
+          <VersionManagementList
+            detail={detail}
+            busy={versionBusy}
+            onSelect={openVersionDetail}
+            onEdit={setVersionDialog}
+            onDelete={requestDeleteVersion}
+            onDownload={(targetVersionId, file) => void downloadArtifact(file.kind, file.name, targetVersionId)}
+          />
+        </div>
+      )}
+
+      {section === '版本详情' && (
+        <div className="min-w-0 max-w-full space-y-3" aria-busy={openingVersionId !== null || undefined}>
+          {openingVersionId ? (
+            <div
+              role="status"
+              className="flex min-h-[220px] flex-col items-center justify-center gap-3 rounded-xl border border-border bg-card px-4 py-10 text-center text-muted-foreground"
+            >
+              <Loader2 className="size-5 animate-spin text-primary" aria-hidden />
+              <span className="text-sm">
+                正在加载版本「{openingVersion?.number ?? openingVersionId}」的漏洞处理流程与修复看板…
+              </span>
+            </div>
+          ) : selectedVersion ? (
+            <>
               <VersionWorkflow version={selectedVersion} busy={versionBusy || Boolean(flow)} stageBusy={stageBusy}
                 workflow={detail.workflow}
-                workflowBusy={workflowAction !== null || nativePromptRequest !== null || refreshing}
+                workflowBusy={workflowAction !== null || nativePromptRequest !== null || refreshing || patchReviewBusy}
                 workflowAction={workflowAction}
                 onWorkflowAction={action => void handleWorkflowAction(action)}
                 onStageChange={stage => void handleStageChange(stage)} />
               {flow && selectedVersion.pipelineStage !== 'release' && (
                 <p className="text-sm text-muted-foreground" role="status">{flow.message}</p>
               )}
+              <RemediationDashboard key={selectedVersion.id} version={selectedVersion} detail={detail} />
+            </>
+          ) : (
+            <div className="flex min-h-[220px] flex-col items-center justify-center gap-2 rounded-xl border border-border bg-card px-4 py-10 text-center">
+              <Activity className="size-6 text-muted-foreground/70" aria-hidden />
+              <p className="text-sm font-medium">暂无可查看的版本详情</p>
+              <p className="text-xs text-muted-foreground">请先在版本列表中创建或选择一个版本。</p>
+              <Button size="sm" variant="outline" className="mt-2" onClick={() => setSection('版本列表')}>
+                前往版本列表
+              </Button>
             </div>
           )}
-          <div inert={refreshing}>
-            <VersionManagementList
-              detail={detail}
-              busy={versionBusy}
-              onSelect={selectVersion}
-              onEdit={setVersionDialog}
-              onDelete={requestDeleteVersion}
-              onOpen={(targetVersionId, file) => void openArtifact(file.kind, file.name, targetVersionId)}
-              onDownload={(targetVersionId, file) => void downloadArtifact(file.kind, file.name, targetVersionId)}
-            />
-          </div>
         </div>
       )}
 
@@ -632,7 +787,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
             versionNumber={selectedVersion?.number ?? ''}
             projectName={project.name}
             active={section === 'AI 协作'}
-            dialogOpen={Boolean(versionDialog || editing || releaseOpen || confirm)}
+            dialogOpen={Boolean(versionDialog || editing || releaseOpen || confirm || patchReviewOpen)}
             promptRequest={nativePromptRequest}
             onPromptResult={handleNativePromptResult}
           />
@@ -671,13 +826,6 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
           setNotice({ kind: 'success', text: '项目信息已保存' });
         }}
       />
-
-      {preview && (
-        <Dialog open title={preview.name} onClose={() => setPreview(null)} className="max-w-[1400px] max-h-[95vh]">
-          <iframe className="h-[78vh] w-full border-0" sandbox="allow-scripts" referrerPolicy="no-referrer"
-            title="漏洞分析报告预览" srcDoc={preview.html} />
-        </Dialog>
-      )}
 
       <ReleaseDialog
         open={releaseOpen}
@@ -721,6 +869,112 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
         }
       >
         <p className="text-sm text-muted-foreground">该操作不可撤销，请确认后继续。</p>
+      </Dialog>
+
+      <Dialog
+        open={patchReviewOpen && Boolean(pendingReview)}
+        onClose={() => {
+          if (!patchReviewBusy) setPatchReviewOpen(false);
+        }}
+        title="补丁制作完成确认"
+        description="补丁制作已完成，请确认是否接收当前补丁并继续后续漏洞处理流程。"
+        className="max-w-xl"
+        footer={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={patchReviewBusy}
+              onClick={() => setPatchReviewOpen(false)}
+            >
+              稍后处理
+            </Button>
+            <Button
+              size="sm"
+              loading={patchReviewBusy}
+              onClick={() => void handlePatchReviewSubmit()}
+            >
+              {patchReviewChoice === 'accept' ? '确认接收并继续' : '提交不足并退回补丁制作'}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          {pendingReview?.patch && (
+            <p className="text-sm text-muted-foreground">
+              当前补丁：<span className="font-medium text-foreground">{pendingReview.patch}</span>
+            </p>
+          )}
+          <div className="space-y-2" role="radiogroup" aria-label="补丁处理方式">
+            <label className={cn(
+              'flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 transition-colors',
+              patchReviewChoice === 'accept' ? 'border-primary bg-primary/5' : 'border-border hover:bg-muted/40',
+            )}>
+              <input
+                type="radio"
+                name="patch-review-choice"
+                className="mt-1 accent-primary"
+                checked={patchReviewChoice === 'accept'}
+                disabled={patchReviewBusy}
+                onChange={() => {
+                  setPatchReviewChoice('accept');
+                  setPatchReviewError(null);
+                }}
+              />
+              <span className="min-w-0">
+                <span className="block text-sm font-medium">确认接收当前补丁并继续推进后续流程</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  将进入漏洞修复阶段，继续安装补丁并执行后续复扫与发布流程。
+                </span>
+              </span>
+            </label>
+            <label className={cn(
+              'flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 transition-colors',
+              patchReviewChoice === 'rework' ? 'border-primary bg-primary/5' : 'border-border hover:bg-muted/40',
+            )}>
+              <input
+                type="radio"
+                name="patch-review-choice"
+                className="mt-1 accent-primary"
+                checked={patchReviewChoice === 'rework'}
+                disabled={patchReviewBusy}
+                onChange={() => {
+                  setPatchReviewChoice('rework');
+                  setPatchReviewError(null);
+                }}
+              />
+              <span className="min-w-0">
+                <span className="block text-sm font-medium">指出当前补丁存在的不足并补充缺失内容</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  填写具体不足与需要补充的内容，提交后流程将回退至补丁制作环节。
+                </span>
+              </span>
+            </label>
+          </div>
+          {patchReviewChoice === 'rework' && (
+            <div className="space-y-1.5">
+              <label htmlFor="patch-review-feedback" className="text-xs font-medium">
+                补丁不足与需补充内容
+              </label>
+              <Textarea
+                id="patch-review-feedback"
+                rows={5}
+                disabled={patchReviewBusy}
+                value={patchReviewFeedback}
+                placeholder="请说明当前补丁存在的不足、缺失的修复项或需要补充的内容"
+                onChange={event => {
+                  setPatchReviewFeedback(event.target.value);
+                  if (patchReviewError) setPatchReviewError(null);
+                }}
+              />
+            </div>
+          )}
+          {patchReviewError && (
+            <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+              {patchReviewError}
+            </p>
+          )}
+        </div>
       </Dialog>
     </div>
   );
@@ -843,7 +1097,7 @@ function WorkbenchChat({
     return () => observer.disconnect();
   }, [ready, projectId, dialogOpen, origin, active]);
 
-  if (ready) return <div ref={anchor} hidden data-chat-ready />;
+  if (ready) return <div ref={anchor} hidden data-chat-ready={active ? '' : undefined} />;
   if (!active) return <div ref={anchor} hidden />;
   return (
     <div role="status" className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">

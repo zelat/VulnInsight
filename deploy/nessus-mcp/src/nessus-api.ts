@@ -1,4 +1,4 @@
-import { updateToday } from './policy-cutoffs.js';
+import { updatePreviousDayCutoff } from './policy-cutoffs.js';
 /**
  * Nessus API client
  *
@@ -367,9 +367,27 @@ export interface StartScanPolicy {
   name?: string;
 }
 
+export interface ScanNaming {
+  productName: string;
+  version: string;
+}
+
+/**
+ * Build the Nessus scan name strictly as product name + version number.
+ */
+export const buildScanName = ({ productName, version }: ScanNaming): string => {
+  if (typeof productName !== 'string' || !productName.trim()) {
+    throw new Error('product_name is required to name the scan');
+  }
+  if (typeof version !== 'string' || !version.trim()) {
+    throw new Error('version is required to name the scan');
+  }
+  return `${productName.trim()}${version.trim()}`;
+};
+
 export async function refreshPatchPolicy() {
   if (config.useMock) throw new Error('当前为模拟模式，无法更新真实策略');
-  return updateToday(
+  return updatePreviousDayCutoff(
     () => nessusRequest('/editor/policy/4'),
     body => nessusRequest('/policies/4', { method: 'PUT', body }),
   );
@@ -435,13 +453,20 @@ const resolvePolicy = async (policy: StartScanPolicy): Promise<{ id: string; nam
  * @param scanType Built-in scan type to run (used when no custom policy is provided)
  * @param policy Optional user-defined policy to run instead of a built-in template
  */
-export const startScan = async (target: string, scanType: string, policy?: StartScanPolicy) => {
+export const startScan = async (
+  target: string,
+  scanType: string,
+  policy: StartScanPolicy | undefined,
+  naming: ScanNaming,
+) => {
+  const scanName = buildScanName(naming);
   if (config.useMock) {
     const mockType = policy?.name ?? (policy?.id !== undefined ? `policy:${policy.id}` : scanType);
-    const scanId = createMockScan(target, mockType);
+    const scanId = createMockScan(target, mockType, scanName);
     return {
       scan_id: scanId,
       status: 'queued',
+      scan_name: scanName,
       message: 'Scan queued successfully'
     };
   }
@@ -461,7 +486,7 @@ export const startScan = async (target: string, scanType: string, policy?: Start
   }
 
   const settings: Record<string, unknown> = {
-    name: policyId ? `${label} - ${target} - ${new Date().toISOString()}` : `${scanType} - ${target} - ${new Date().toISOString()}`,
+    name: scanName,
     text_targets: target,
     enabled: true
   };
@@ -502,6 +527,7 @@ export const startScan = async (target: string, scanType: string, policy?: Start
     return {
       scan_id: String(scanId),
       status: currentStatus === 'completed' ? 'completed' : 'queued',
+      scan_name: scanName,
       message: `Scan created using ${label}; launch response timed out, but Nessus reports status "${currentStatus}".`
     };
   }
@@ -509,6 +535,7 @@ export const startScan = async (target: string, scanType: string, policy?: Start
   return {
     scan_id: String(scanId),
     status: 'queued',
+    scan_name: scanName,
     message: `Scan created and launched successfully using ${label}`
   };
 };
@@ -642,6 +669,7 @@ export const listScans = async () => {
   if (config.useMock) {
     const scans = Array.from(mockScans.values()).map((scan: any) => ({
       id: scan.id,
+      name: scan.name,
       target: scan.target,
       type: scan.type,
       status: scan.status,

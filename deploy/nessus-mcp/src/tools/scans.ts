@@ -151,7 +151,7 @@ export const listPoliciesToolHandler = async () => {
  */
 export const startScanToolSchema = {
   name: 'start_scan',
-  description: 'Start a new vulnerability scan against a target. Either specify a built-in scan_type, or use policy_id/policy_name to run a user-defined Nessus policy (see list_policies).',
+  description: 'Start a new vulnerability scan against a target. Either specify a built-in scan_type, or use policy_id/policy_name to run a user-defined Nessus policy (see list_policies). The Nessus scan name is always generated strictly as product_name + version.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -170,15 +170,24 @@ export const startScanToolSchema = {
       policy_name: {
         type: 'string',
         description: 'Name of a user-defined Nessus policy to run (from list_policies). Overrides scan_type.'
+      },
+      product_name: {
+        type: 'string',
+        description: 'Product name from the current project data (project.product). Used verbatim as the scan name prefix; no extra characters are added.'
+      },
+      version: {
+        type: 'string',
+        description: 'Version number from the current project version (currentVersion.number). Concatenated directly after product_name to form the scan name.'
       }
     },
-    required: ['target']
+    required: ['target', 'product_name', 'version']
   },
   outputSchema: {
     type: 'object',
     properties: {
       scan_id: { type: 'string' },
       status: { type: 'string' },
+      scan_name: { type: 'string' },
       message: { type: 'string' }
     },
     required: ['scan_id', 'status', 'message']
@@ -192,10 +201,19 @@ export const startScanToolSchema = {
   }
 };
 
+const requireScanNamingPart = (value: unknown, field: string): string => {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new Error(`${field} is required and must be a non-empty string`);
+  }
+  return value.trim();
+};
+
 export const startScanToolHandler = async (args: Record<string, unknown>) => {
   try {
     // Validate arguments
     const target = validateTarget(args.target);
+    const productName = requireScanNamingPart(args.product_name, 'product_name');
+    const version = requireScanNamingPart(args.version, 'version');
 
     let policyId: string | number | undefined;
     if (args.policy_id !== undefined && args.policy_id !== null && args.policy_id !== '') {
@@ -220,7 +238,12 @@ export const startScanToolHandler = async (args: Record<string, unknown>) => {
     }
 
     // Start the scan
-    const result = await startScan(target, scanType ?? '', { id: policyId, name: policyName });
+    const result = await startScan(
+      target,
+      scanType ?? '',
+      { id: policyId, name: policyName },
+      { productName, version },
+    );
 
     return {
       content: [

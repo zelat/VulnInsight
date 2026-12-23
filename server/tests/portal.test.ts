@@ -7,6 +7,9 @@ import test from 'node:test';
 import { createApp, type AppContext } from '../src/app.js';
 import { Store } from '../src/db.js';
 import { createWorkbenchContext } from '../src/project-context.js';
+import type { RemediationSnapshotDto } from '../src/types.js';
+import type { PolicyCredentialSync } from '../src/workflow-service.js';
+import { versionDir } from '../src/workspace.js';
 import { insertTestProject } from './fixtures/project.js';
 
 const FIXED_NOW = new Date('2026-12-15T08:00:00.000Z');
@@ -17,13 +20,14 @@ interface Harness {
   close: () => Promise<void>;
 }
 
-async function startHarness(): Promise<Harness> {
+async function startHarness(options: { syncPolicyCredentials?: PolicyCredentialSync } = {}): Promise<Harness> {
   const workspaceRoot = mkdtempSync(join(tmpdir(), 'vulnsight-portal-'));
   const ctx = createApp({
     dbPath: ':memory:',
     seed: true,
     workspaceRoot,
     now: () => FIXED_NOW,
+    syncPolicyCredentials: options.syncPolicyCredentials,
   });
   const server = ctx.app.listen(0);
   await new Promise<void>((resolve) => server.once('listening', () => resolve()));
@@ -282,7 +286,7 @@ test('project workspace lifecycle: env fields, scan parsing, artifacts, links, r
   }
 });
 
-test('project workspace resources are isolated per owner and project AI reports 503 when unconfigured', async () => {
+test('all authenticated users can view and manage shared projects with sanitized dashboard output', async () => {
   const previousHome = process.env.DSH_HOME;
   delete process.env.DSH_HOME;
   const harness = await startHarness();
@@ -306,22 +310,22 @@ test('project workspace resources are isolated per owner and project AI reports 
     const projectId = created.project.id;
     assert.equal(created.project.pipelineStage, 'patch_dev');
 
-    const adminProjectId = insertTestProject(harness.ctx.store).id;
+    const adminProjectId = insertTestProject(harness.ctx.store, { version: 'v1' }).id;
 
-    // Another user must not see, modify, delete or read a project they do not own.
-    const detailForbidden = await fetch(
+    // Every authenticated user can see and operate every project.
+    const detailShared = await fetch(
       `${harness.baseUrl}/api/user/projects/detail?id=${adminProjectId}`,
       { headers: { Authorization: `Bearer ${normalToken}` } },
     );
-    assert.equal(detailForbidden.status, 404);
+    assert.equal(detailShared.status, 200);
 
-    const updateForbidden = await fetch(
+    const updateShared = await fetch(
       `${harness.baseUrl}/api/user/projects/update`,
-      authJson(normalToken, { id: adminProjectId, name: '非法修改' }),
+      authJson(normalToken, { id: adminProjectId, name: '共享修改' }),
     );
-    assert.equal(updateForbidden.status, 404);
+    assert.equal(updateShared.status, 200);
 
-    const uploadForbidden = await fetch(
+    const uploadShared = await fetch(
       `${harness.baseUrl}/api/user/projects/artifacts/upload`,
       authJson(normalToken, {
         projectId: adminProjectId,
@@ -330,22 +334,24 @@ test('project workspace resources are isolated per owner and project AI reports 
         contentBase64: Buffer.from('<html></html>').toString('base64'),
       }),
     );
-    assert.equal(uploadForbidden.status, 404);
+    assert.equal(uploadShared.status, 201);
 
-    const deleteForbidden = await fetch(
+    const deleteTarget = insertTestProject(harness.ctx.store).id;
+    const deleteShared = await fetch(
       `${harness.baseUrl}/api/user/projects/delete`,
-      authJson(normalToken, { id: adminProjectId }),
+      authJson(normalToken, { id: deleteTarget }),
     );
-    assert.equal(deleteForbidden.status, 404);
+    assert.equal(deleteShared.status, 200);
 
-    // Dashboard output remains sanitized even though owner-scoped API exposes test env.
-    const ownerList = (await (
+    // The project list is shared, while dashboard output remains sanitized.
+    const sharedList = (await (
       await fetch(`${harness.baseUrl}/api/user/projects`, {
         headers: { Authorization: `Bearer ${normalToken}` },
       })
     ).json()) as { projects: Array<{ id: string; testEnv: { sshPassword: string } }> };
-    const owned = ownerList.projects.find((item) => item.id === projectId)!;
+    const owned = sharedList.projects.find((item) => item.id === projectId)!;
     assert.equal(owned.testEnv.sshPassword, 'secret-pass');
+    assert.equal(sharedList.projects.some((item) => item.id === adminProjectId), true);
 
     const adminDashboard = await (
       await fetch(`${harness.baseUrl}/api/admin/projects/dashboard`, {
@@ -354,29 +360,34 @@ test('project workspace resources are isolated per owner and project AI reports 
     ).text();
     assert.equal(adminDashboard.includes('secret-pass'), false);
     assert.equal(adminDashboard.includes('normal.internal'), false);
+    const normalDashboard = await fetch(`${harness.baseUrl}/api/admin/projects/dashboard`, {
+      headers: { Authorization: `Bearer ${normalToken}` },
+    });
+    assert.equal(normalDashboard.status, 200);
+    assert.equal((await normalDashboard.text()).includes('secret-pass'), false);
 
-    // Session history is only readable by the session owner.
+    // Project session history is shared with all authenticated users.
     const adminUserId = harness.ctx.store.findUserByUsername('admin')!.id;
     harness.ctx.store.createSession(
-      'session-private',
+      'session-shared',
       adminProjectId,
       adminUserId,
       '管理员会话',
       FIXED_NOW.toISOString(),
     );
-    harness.ctx.store.addMessage('session-private', 'user', '分析项目风险', FIXED_NOW.toISOString());
-    const messagesForbidden = await fetch(
-      `${harness.baseUrl}/api/user/sessions/messages?sessionId=session-private`,
+    harness.ctx.store.addMessage('session-shared', 'user', '分析项目风险', FIXED_NOW.toISOString());
+    const messagesShared = await fetch(
+      `${harness.baseUrl}/api/user/sessions/messages?sessionId=session-shared`,
       { headers: { Authorization: `Bearer ${normalToken}` } },
     );
-    assert.equal(messagesForbidden.status, 404);
+    assert.equal(messagesShared.status, 200);
+    const messagesBody = (await messagesShared.json()) as { messages: Array<{ content: string }> };
+    assert.equal(messagesBody.messages[0]!.content, '分析项目风险');
     const messagesAllowed = await fetch(
-      `${harness.baseUrl}/api/user/sessions/messages?sessionId=session-private`,
+      `${harness.baseUrl}/api/user/sessions/messages?sessionId=session-shared`,
       { headers: { Authorization: `Bearer ${adminToken}` } },
     );
     assert.equal(messagesAllowed.status, 200);
-    const messagesBody = (await messagesAllowed.json()) as { messages: Array<{ content: string }> };
-    assert.equal(messagesBody.messages[0]!.content, '分析项目风险');
 
     // Project AI status and chat: configured check is shared with admin service.
     const userStatus = await fetch(`${harness.baseUrl}/api/user/ai/status`, {
@@ -394,11 +405,11 @@ test('project workspace resources are isolated per owner and project AI reports 
     assert.deepEqual(chatBody.missing, ['DSH_HOME']);
     assert.match(chatBody.error, /DSH/);
 
-    const chatNotFound = await fetch(
+    const chatShared503 = await fetch(
       `${harness.baseUrl}/api/user/ai/chat`,
-      authJson(normalToken, { projectId: adminProjectId, message: '越权访问' }),
+      authJson(normalToken, { projectId: adminProjectId, message: '共享项目对话' }),
     );
-    assert.equal(chatNotFound.status, 404);
+    assert.equal(chatShared503.status, 503);
 
     const invalidStage = await fetch(
       `${harness.baseUrl}/api/user/projects/update`,
@@ -438,12 +449,12 @@ test('project context follows version and environment changes and excludes SSH c
   assert.equal(read(ctx.workspaceRoot), '');
   assert.equal(parse(read(cwd)).currentVersion.id, second);
   const choice = { projectId, versionId: first };
-  assert.equal((await post('projects/ai-version', choice, other)).status, 404);
+  assert.equal((await post('projects/ai-version', choice, other)).status, 200);
   assert.equal((await post('projects/ai-version', { projectId, versionId: 'invalid' })).status, 404);
   assert.equal((await post('projects/ai-version', choice)).status, 200);
   assert.equal(parse(read(cwd)).currentVersion.id, first);
   const binding = { ...choice, sessionId: 'first-session' };
-  assert.equal((await post('projects/version-sessions', binding, other)).status, 404);
+  assert.equal((await post('projects/version-sessions', binding, other)).status, 200);
   assert.deepEqual(await (await post('projects/version-sessions', binding)).json(), { ids: ['first-session'] });
   assert.equal((await post('projects/version-sessions', { ...binding, versionId: second })).status, 409);
   const secondBinding = { projectId, versionId: second, sessionId: 'second-session' };
@@ -674,7 +685,10 @@ test('managed patch releases require two independent clean scans and the install
   const scan = (phase: string, id: string, severity: string) => {
     run('started', id);
     const now = new Date();
-    const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now);
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now);
+    const date = new Date(today + 'T00:00:00Z');
+    date.setUTCDate(date.getUTCDate() - 1);
+    const day = date.toISOString().slice(0, 10);
     const path = join(folder, 'result.json');
     writeFileSync(path, JSON.stringify({
       policy: { verified: true, policy_id: 4, published_through: day, modified_through: day },
@@ -692,6 +706,10 @@ test('managed patch releases require two independent clean scans and the install
   const baseline = scan('baseline', '10', 'high').reports.baseline.name;
   const afterBaseline = await detail();
   assert.equal(afterBaseline.productVersions.find((v: { id: string }) => v.id === versionId).pipelineStage, 'vuln_report');
+  const baselineSummary = afterBaseline.versionSummaries.find((v: { versionId: string }) => v.versionId === versionId);
+  assert.equal(baselineSummary.reports[0].phase, 'baseline');
+  assert.equal(baselineSummary.reports[0].scan.severity.high, 3);
+  assert.match(baselineSummary.reports[0].scan.scanDate, /^\d{4}-\d{2}-\d{2}$/);
   run('report');
   const initial = await detail();
   assert.equal(initial.productVersions.find((v: { id: string }) => v.id === versionId).pipelineStage, 'patch_dev');
@@ -707,11 +725,24 @@ test('managed patch releases require two independent clean scans and the install
   const patch = join(folder, 'patches', patchFile);
   writeFileSync(patch, 'fixture');
   const hash = createHash('sha256').update('fixture').digest('hex');
-  run('package', patchFile, hash);
+  const coverageName = '补丁覆盖与阻塞报告-v1.md';
+  const writeCoverage = () => writeFileSync(join(folder, 'reports', coverageName),
+    '# 补丁覆盖与阻塞报告\n\n## 补丁覆盖范围\n\n- 已覆盖本次高危与中危漏洞\n\n' +
+    '## 阻塞点说明\n\n- 无阻塞项\n\n## 风险评估\n\n- 残留风险低\n');
+  writeCoverage();
+  assert.equal(run('package', patchFile, hash, coverageName).next, 'coverage');
+  const pendingReview = await detail();
+  assert.equal(pendingReview.patchWorkflow.stage, 'patch_review');
+  assert.equal(pendingReview.patchWorkflow.review.status, 'pending');
+  assert.equal(pendingReview.versionSummaries.find((v: { versionId: string }) => v.versionId === versionId)
+    .coverageReport.name, coverageName);
+  assert.equal(run('accept').next, 'install');
   run('install', hash);
   assert.equal(scan('first', '11', 'medium').next, 'package');
   assert.equal((await post('release', ids)).status, 409);
-  run('package', patchFile, hash);
+  writeCoverage();
+  assert.equal(run('package', patchFile, hash, coverageName).next, 'coverage');
+  assert.equal(run('accept').next, 'install');
   run('install', hash);
   scan('first', '12', 'low');
   assert.throws(() => run('reinstall', hash));
@@ -721,11 +752,281 @@ test('managed patch releases require two independent clean scans and the install
   assert.equal((await post('release', ids)).status, 409);
   const reportFile = scan('second', '13', 'info').reports.second.name;
   const payload = { ...ids, patchFile, reportFile };
-  assert.equal((await detail()).patchWorkflow.ready, true);
+  const finalDetail = await detail();
+  assert.equal(finalDetail.patchWorkflow.ready, true);
+  assert.equal(finalDetail.patchWorkflow.review.status, 'accepted');
+  assert.equal(finalDetail.patchWorkflow.coverageReport.name, coverageName);
+  const finalSummary = finalDetail.versionSummaries.find((v: { versionId: string }) => v.versionId === versionId);
+  assert.equal(finalSummary.coverageReport.name, coverageName);
+  assert.ok(finalSummary.reports.every((report: { file: { name: string } }) => report.file.name !== coverageName));
+  const phases = finalSummary.reports.map((report: { phase: string }) => report.phase);
+  assert.ok(phases.includes('baseline'));
+  assert.ok(phases.includes('first'));
+  assert.ok(phases.includes('second'));
+  for (const report of finalSummary.reports) {
+    assert.ok(report.file.name);
+    assert.match(report.scan.scanDate, /^\d{4}-\d{2}-\d{2}$/);
+    assert.ok(report.scan.totalFindings > 0);
+  }
+  const progressResponse = await fetch(
+    base + 'workflow/status?projectId=' + projectId + '&versionId=' + versionId, { headers });
+  assert.equal(progressResponse.status, 200);
+  const progress = (await progressResponse.json()) as {
+    summary: { pipelineStage: string; reports: Array<{ file: { name: string }; scan?: { totalFindings: number } }> };
+    artifacts: { reports: Array<{ name: string }> };
+  };
+  assert.equal(progress.summary.pipelineStage, finalSummary.pipelineStage);
+  assert.equal(progress.summary.reports.length, finalSummary.reports.length);
+  assert.equal(progress.summary.reports.find(report => report.file.name === baseline)?.scan?.totalFindings, 3);
+  assert.equal(progress.artifacts.reports.length, finalSummary.reports.length + 1);
   writeFileSync(patch, 'modified');
   assert.equal((await post('release', payload)).status, 409);
   writeFileSync(patch, 'fixture');
   assert.equal((await post('release', payload)).status, 200);
+});
+
+test('patch coverage report gates patch install and review rework rolls back to patching', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const { createHash } = await import('node:crypto');
+  const harness = await startHarness();
+  t.after(harness.close);
+  const token = await register(harness.baseUrl, 'reviewtest', 'test-review-12345');
+  const base = harness.baseUrl + '/api/user/projects/';
+  const post = (path: string, body: object) => fetch(base + path, authJson(token, body));
+  const headers = { Authorization: 'Bearer ' + token };
+  const target = '192.0.2.12';
+  const projectId = (await (await post('create', { name: '补丁确认验证', envUrl: target })).json()).project.id;
+  const versionId = (await (await post('versions/create', { projectId, number: 'v1' })).json()).version.id;
+  const ids = { projectId, versionId };
+  const detail = async () => (await fetch(base + 'detail?id=' + projectId + '&versionId=' + versionId, { headers })).json();
+  const folder = join(harness.ctx.workspaceRoot, projectId, 'versions', versionId);
+  const script = join(import.meta.dirname, '../../skills/vuln-patch-mg/scripts/workflow.mjs');
+  const run = (...args: string[]) => JSON.parse(execFileSync(process.execPath, [script, folder, ...args],
+    { encoding: 'utf8', stdio: 'pipe' }));
+  const scan = (phase: string, id: string) => {
+    run('started', id);
+    const now = new Date();
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now);
+    const date = new Date(today + 'T00:00:00Z');
+    date.setUTCDate(date.getUTCDate() - 1);
+    const day = date.toISOString().slice(0, 10);
+    const path = join(folder, 'result.json');
+    writeFileSync(path, JSON.stringify({
+      policy: { verified: true, policy_id: 4, published_through: day, modified_through: day },
+      result: { target, scan_id: id, simulated: false, complete: true, status: 'completed',
+        start_time: now, end_time: now, hosts: [{ host: target, credentialed: true }],
+        summary: { total_hosts: 1, total_vulnerabilities: 1 },
+        vulnerabilities: [{ plugin_id: 51, name: '演示漏洞', count: 1, severity: 'low',
+          plugin_output: 'Path : /opt/demo.jar' }] },
+    }));
+    return run(phase, path);
+  };
+  run('begin', target);
+  assert.equal(scan('baseline', '51').next, 'report');
+  run('report');
+  const patchFile = 'fix.tar.gz';
+  const patch = join(folder, 'patches', patchFile);
+  writeFileSync(patch, 'fixture');
+  const hash = createHash('sha256').update('fixture').digest('hex');
+  const reportName = '补丁覆盖与阻塞报告-v1.md';
+  const reportPath = join(folder, 'reports', reportName);
+  assert.throws(() => run('package', patchFile, hash), /补丁覆盖与阻塞报告/);
+  writeFileSync(reportPath, '# 补丁覆盖与阻塞报告\n\n## 补丁覆盖范围\n\n- 已覆盖演示漏洞\n');
+  assert.throws(() => run('package', patchFile, hash, reportName), /阻塞点说明/);
+  writeFileSync(reportPath,
+    '# 补丁覆盖与阻塞报告\n\n## 补丁覆盖范围\n\n- 已覆盖演示漏洞\n\n' +
+    '## 阻塞点说明\n\n- 无阻塞项\n\n## 风险评估\n\n- 残留风险低\n');
+  assert.equal(run('package', patchFile, hash, reportName).next, 'coverage');
+  const pending = await detail();
+  assert.equal(pending.patchWorkflow.stage, 'patch_review');
+  assert.equal(pending.patchWorkflow.review.status, 'pending');
+  assert.match(pending.patchWorkflow.message, /确认/);
+  assert.throws(() => run('install', hash), /步骤不符|补丁尚未确认接收/);
+
+  assert.equal((await post('workflow/patch-review', { ...ids, action: 'rework', feedback: '   ' })).status, 400);
+  const rework = await post('workflow/patch-review', {
+    ...ids, action: 'rework', feedback: '缺少 libssl3 依赖修复，请补充对应 deb 包',
+  });
+  assert.equal(rework.status, 200);
+  const reworkBody = (await rework.json()) as {
+    prompt: string;
+    summary: { pipelineStage: string; coverageReport?: unknown };
+    patchWorkflow: { stage: string; message: string; review: { status: string; feedback: string } };
+  };
+  assert.equal(reworkBody.summary.pipelineStage, 'patch_dev');
+  assert.equal(reworkBody.summary.coverageReport, undefined);
+  assert.equal(reworkBody.patchWorkflow.stage, 'patch_dev');
+  assert.match(reworkBody.patchWorkflow.message, /缺少 libssl3 依赖修复/);
+  assert.equal(reworkBody.patchWorkflow.review.status, 'rework');
+  assert.equal(reworkBody.patchWorkflow.review.feedback, '缺少 libssl3 依赖修复，请补充对应 deb 包');
+  assert.match(reworkBody.prompt, /缺少 libssl3 依赖修复/);
+  const afterRework = await detail();
+  assert.equal(afterRework.versionSummaries.find((v: { versionId: string }) => v.versionId === versionId)
+    .coverageReport, undefined);
+
+  writeFileSync(patch, 'fixture2');
+  const hash2 = createHash('sha256').update('fixture2').digest('hex');
+  writeFileSync(reportPath,
+    '# 补丁覆盖与阻塞报告\n\n## 补丁覆盖范围\n\n- 已补充 libssl3 依赖包\n\n' +
+    '## 阻塞点说明\n\n- 无阻塞项\n\n## 风险评估\n\n- 残留风险低\n');
+  assert.equal(run('package', patchFile, hash2, reportName).next, 'coverage');
+  const accept = await post('workflow/patch-review', { ...ids, action: 'accept' });
+  assert.equal(accept.status, 200);
+  const acceptedBody = (await accept.json()) as {
+    prompt: string;
+    summary: { pipelineStage: string; coverageReport: { name: string } };
+    patchWorkflow: { stage: string; review: { status: string } };
+  };
+  assert.equal(acceptedBody.summary.pipelineStage, 'patch_install');
+  assert.equal(acceptedBody.summary.coverageReport.name, reportName);
+  assert.equal(acceptedBody.patchWorkflow.stage, 'patch_install');
+  assert.equal(acceptedBody.patchWorkflow.review.status, 'accepted');
+  assert.match(acceptedBody.prompt, /next=install/);
+  assert.equal(run('install', hash2).next, 'first');
+});
+
+test('workflow status syncs live progress messages and completes on release', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const { createHash } = await import('node:crypto');
+  const harness = await startHarness({
+    syncPolicyCredentials: async () => ({
+      status: 'skipped',
+      policyId: 4,
+      verified: false,
+      syncedAt: FIXED_NOW.toISOString(),
+      message: '测试环境未配置 SSH 账号，跳过策略凭据同步',
+    }),
+  });
+  t.after(harness.close);
+  harness.ctx.ai.status = () => ({
+    configured: true,
+    missing: [],
+    profile: 'default',
+    provider: 'deepseek',
+    model: 'test-model',
+    dshHomeConfigured: true,
+    dshBinConfigured: true,
+    apiKeyProvided: true,
+  });
+  const token = await register(harness.baseUrl, 'synctest', 'test-sync-12345');
+  const base = harness.baseUrl + '/api/user/projects/';
+  const headers = { Authorization: 'Bearer ' + token };
+  const post = (path: string, body: object) => fetch(base + path, authJson(token, body));
+  const target = '192.0.2.12';
+  const projectId = (await (await post('create', { name: '状态同步', envUrl: target })).json()).project.id;
+  const versionId = (await (await post('versions/create', { projectId, number: 'v1' })).json()).version.id;
+  const ids = { projectId, versionId };
+  const detail = async () => (await fetch(base + 'detail?id=' + projectId + '&versionId=' + versionId, { headers })).json();
+  const status = async () => (await fetch(
+    base + 'workflow/status?projectId=' + projectId + '&versionId=' + versionId, { headers },
+  )).json() as Promise<{
+    workflow: { status: string; message: string; revision: number; completedAt?: string; error: string };
+    summary: { pipelineStage: string };
+  }>;
+  const folder = join(harness.ctx.workspaceRoot, projectId, 'versions', versionId);
+  const script = join(import.meta.dirname, '../../skills/vuln-patch-mg/scripts/workflow.mjs');
+  const run = (...args: string[]) => JSON.parse(execFileSync(process.execPath, [script, folder, ...args],
+    { encoding: 'utf8', stdio: 'pipe' }));
+  const resultPath = join(folder, 'result.json');
+  const writeResult = (id: string, severity: string) => {
+    const now = new Date();
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now);
+    const date = new Date(today + 'T00:00:00Z');
+    date.setUTCDate(date.getUTCDate() - 1);
+    const day = date.toISOString().slice(0, 10);
+    writeFileSync(resultPath, JSON.stringify({
+      policy: { verified: true, policy_id: 4, published_through: day, modified_through: day },
+      result: { target, scan_id: id, simulated: false, complete: true, status: 'completed',
+        start_time: now, end_time: now, hosts: [{ host: target, credentialed: true }],
+        summary: { total_hosts: 1, total_vulnerabilities: 1 },
+        vulnerabilities: [{ plugin_id: 10, name: 'demo', count: 1, severity, plugin_output: 'Path : /opt/demo.jar' }] },
+    }));
+  };
+
+  const start = await post('workflow/start', ids);
+  assert.equal(start.status, 200);
+  const initial = await status();
+  assert.equal(initial.workflow.status, 'running');
+  const initialRevision = initial.workflow.revision;
+
+  run('begin', target);
+  const afterBeginDetail = await detail();
+  assert.equal(afterBeginDetail.workflow.status, 'running');
+  assert.equal(afterBeginDetail.workflow.message, '等待初扫和分析报告');
+  assert.ok(afterBeginDetail.workflow.revision > initialRevision);
+  const afterBegin = await status();
+  assert.equal(afterBegin.workflow.message, '等待初扫和分析报告');
+  assert.equal(afterBegin.workflow.revision, afterBeginDetail.workflow.revision);
+
+  run('started', '41');
+  const scanning = await status();
+  assert.equal(scanning.workflow.status, 'running');
+  assert.match(scanning.workflow.message, /漏洞扫描中/);
+  assert.equal(scanning.summary.pipelineStage, 'vuln_scan');
+
+  const pause = await post('workflow/pause', ids);
+  assert.equal(pause.status, 200);
+  writeResult('41', 'high');
+  const baselineReport = run('baseline', resultPath).reports.baseline.name;
+  const whilePaused = await status();
+  assert.equal(whilePaused.workflow.status, 'paused');
+  assert.match(whilePaused.workflow.message, /暂停/);
+
+  const resume = await post('workflow/resume', ids);
+  assert.equal(resume.status, 200);
+  const resumed = await status();
+  assert.equal(resumed.workflow.status, 'running');
+  assert.match(resumed.workflow.message, /核对漏洞分析报告/);
+  assert.equal(resumed.summary.pipelineStage, 'vuln_report');
+
+  run('report');
+  const packaging = await status();
+  assert.equal(packaging.summary.pipelineStage, 'patch_dev');
+  assert.match(packaging.workflow.message, /等待制作离线补丁包/);
+
+  const patchFile = 'fix.tar.gz';
+  const patch = join(folder, 'patches', patchFile);
+  writeFileSync(patch, 'fixture');
+  const hash = createHash('sha256').update('fixture').digest('hex');
+  const coverageName = '补丁覆盖与阻塞报告-v1.md';
+  writeFileSync(join(folder, 'reports', coverageName),
+    '# 补丁覆盖与阻塞报告\n\n## 补丁覆盖范围\n\n- 已覆盖目标漏洞\n\n' +
+    '## 阻塞点说明\n\n- 无阻塞项\n\n## 风险评估\n\n- 残留风险低\n');
+  assert.equal(run('package', patchFile, hash, coverageName).next, 'coverage');
+  assert.equal(run('accept').next, 'install');
+  run('install', hash);
+  run('started', '42');
+  writeResult('42', 'low');
+  run('first', resultPath);
+  run('restore', 'ops-42');
+  run('reinstall', hash);
+  run('started', '43');
+  writeResult('43', 'info');
+  const reportFile = run('second', resultPath).reports.second.name;
+
+  const ready = await status();
+  assert.equal(ready.workflow.status, 'running');
+  assert.match(ready.workflow.message, /可以发布/);
+  assert.equal(ready.summary.pipelineStage, 'vuln_verify');
+
+  const release = await post('release', {
+    ...ids,
+    patchFile,
+    reportFile,
+    note: `发布 ${baselineReport} / ${reportFile}`,
+  });
+  assert.equal(release.status, 200);
+  const completed = await status();
+  assert.equal(completed.workflow.status, 'completed');
+  assert.match(completed.workflow.message, /已完成/);
+  assert.equal(completed.workflow.error, '');
+  assert.ok(completed.workflow.completedAt);
+  assert.equal(completed.summary.pipelineStage, 'release');
+  const afterReleaseDetail = await detail();
+  assert.equal(afterReleaseDetail.workflow.status, 'completed');
+  const settled = await status();
+  assert.equal(settled.workflow.status, 'completed');
+  assert.equal(settled.workflow.revision, completed.workflow.revision);
 });
 
 test('workflow stage stays in scanning until a completed scan and its raw results are persisted', async t => {
@@ -756,7 +1057,10 @@ test('workflow stage stays in scanning until a completed scan and its raw result
   const resultPath = join(folder, 'result.json');
   const writeResult = (id: string, overrides: { status?: string; complete?: boolean } = {}) => {
     const now = new Date();
-    const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now);
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now);
+    const date = new Date(today + 'T00:00:00Z');
+    date.setUTCDate(date.getUTCDate() - 1);
+    const day = date.toISOString().slice(0, 10);
     writeFileSync(resultPath, JSON.stringify({
       policy: { verified: true, policy_id: 4, published_through: day, modified_through: day },
       result: {
@@ -801,6 +1105,17 @@ test('workflow stage stays in scanning until a completed scan and its raw result
   assert.equal(ready.summaryStage, 'vuln_report');
   assert.match(ready.message ?? '', /核对漏洞分析报告/);
   assert.equal(ready.scans.length, 2);
+  const liveStatus = (await (await fetch(
+    base + 'workflow/status?projectId=' + projectId + '&versionId=' + versionId, { headers },
+  )).json()) as {
+    summary: { pipelineStage: string; workflowMessage?: string; reports: Array<{ scan?: { totalFindings: number } }> };
+    scans: unknown[];
+  };
+  assert.equal(liveStatus.summary.pipelineStage, 'vuln_report');
+  assert.match(liveStatus.summary.workflowMessage ?? '', /核对漏洞分析报告/);
+  assert.ok(liveStatus.summary.reports.length >= 1);
+  assert.ok(liveStatus.summary.reports.some(report => (report.scan?.totalFindings ?? 0) > 0));
+  assert.equal(liveStatus.scans.length, 2);
 
   writeFileSync(rawPath, rawContent.replace('"complete":true', '"complete":false'));
   assert.throws(() => run('report'), /原始扫描结果/);
@@ -906,7 +1221,10 @@ test('version workflow returns native prompt and supports start, pause, resume a
     assert.equal(chatCalls.length, 0, '启动仅返回上下文 prompt，不应由服务端直接调用 AI');
     assert.match(started.prompt, /^\/goal /);
     assert.ok(started.prompt.startsWith(`/goal [VulnInsight ${projectId}/${versionId}] `));
-    assert.match(started.prompt, /整理已有报告/);
+    assert.match(started.prompt, /请使用 vuln-patch-mg skill/);
+    assert.match(started.prompt, /漏洞扫描/);
+    assert.match(started.prompt, /workflow\.mjs/);
+    assert.doesNotMatch(started.prompt, /不发起扫描|不执行扫描|仅整理已有报告/);
     assert.doesNotMatch(started.prompt, /sshPassword|sshUsername/);
     assert.ok(started.prompt.includes(`版本「${versionNumber}」`));
     assert.match(started.prompt, /漏洞处理流程任务/);
@@ -955,4 +1273,430 @@ test('version workflow returns native prompt and supports start, pause, resume a
   } finally {
     await harness.close();
   }
+});
+
+test('workflow start syncs project SSH credentials to Nessus policy 4 and records the verification', async () => {
+  const syncCalls: Array<{ projectId: string; username: string; password: string }> = [];
+  const harness = await startHarness({
+    syncPolicyCredentials: async (project) => {
+      syncCalls.push({
+        projectId: project.id,
+        username: project.ssh_username,
+        password: project.ssh_password,
+      });
+      if (project.ssh_username === 'failuser') {
+        throw new Error('Nessus API GET /policies/4 失败（HTTP 500）');
+      }
+      return {
+        status: 'synced',
+        policyId: 4,
+        username: project.ssh_username,
+        verified: true,
+        syncedAt: FIXED_NOW.toISOString(),
+        message: `已将 SSH 账号 ${project.ssh_username} 及密码同步到 Nessus 策略 4，并完成回读校验`,
+      };
+    },
+  });
+  try {
+    const token = await login(harness.baseUrl, 'admin', 'Admin@12345');
+    const auth = { Authorization: `Bearer ${token}` };
+    const post = (path: string, body: unknown) =>
+      fetch(`${harness.baseUrl}/api/user/${path}`, authJson(token, body));
+    harness.ctx.ai.status = () => ({
+      configured: true,
+      missing: [],
+      profile: 'default',
+      provider: 'deepseek',
+      model: 'test-model',
+      dshHomeConfigured: true,
+      dshBinConfigured: true,
+      apiKeyProvided: true,
+    });
+
+    const okCreate = await post('projects/create', {
+      name: '凭据同步项目',
+      product: '产品甲',
+      version: 'v1.0',
+      sshUsername: ' deploy-user ',
+      sshPassword: 'OkPass!23',
+    });
+    assert.equal(okCreate.status, 201);
+    const okProjectId = ((await okCreate.json()) as { project: { id: string } }).project.id;
+    const okDetail = (await (await fetch(
+      `${harness.baseUrl}/api/user/projects/detail?id=${okProjectId}`,
+      { headers: auth },
+    )).json()) as { selectedVersionId: string };
+    const okVersionId = okDetail.selectedVersionId;
+
+    const okStart = await post('projects/workflow/start', {
+      projectId: okProjectId,
+      versionId: okVersionId,
+    });
+    assert.equal(okStart.status, 200);
+    const okBody = (await okStart.json()) as {
+      workflow: {
+        status: string;
+        message: string;
+        policySync?: { status: string; policyId: number; username?: string; verified: boolean };
+      };
+      prompt: string;
+    };
+    assert.equal(okBody.workflow.status, 'running');
+    assert.equal(okBody.workflow.policySync?.status, 'synced');
+    assert.equal(okBody.workflow.policySync?.policyId, 4);
+    assert.equal(okBody.workflow.policySync?.username, 'deploy-user');
+    assert.equal(okBody.workflow.policySync?.verified, true);
+    assert.match(okBody.workflow.message, /Nessus 策略 4/);
+    assert.equal(syncCalls.length, 1);
+    assert.deepEqual(
+      { projectId: syncCalls[0]!.projectId, username: syncCalls[0]!.username, password: syncCalls[0]!.password },
+      { projectId: okProjectId, username: 'deploy-user', password: 'OkPass!23' },
+    );
+    assert.equal(okBody.prompt.includes('OkPass!23'), false);
+    assert.equal(okBody.prompt.includes('sshPassword'), false);
+    assert.equal(okBody.prompt.includes('sshUsername'), false);
+
+    const okAudit = JSON.parse(
+      readFileSync(
+        join(versionDir(harness.ctx.workspaceRoot, okProjectId, okVersionId), '.vuln-patch-mg-policy-sync.json'),
+        'utf8',
+      ),
+    ) as { status: string; policyId: number; username: string; verified: boolean };
+    assert.equal(okAudit.status, 'synced');
+    assert.equal(okAudit.policyId, 4);
+    assert.equal(okAudit.username, 'deploy-user');
+    assert.equal(okAudit.verified, true);
+    assert.equal(JSON.stringify(okAudit).includes('OkPass!23'), false);
+
+    const okStatus = (await (await fetch(
+      `${harness.baseUrl}/api/user/projects/workflow/status?projectId=${okProjectId}&versionId=${okVersionId}`,
+      { headers: auth },
+    )).json()) as { workflow: { policySync?: { status: string; verified: boolean } } };
+    assert.equal(okStatus.workflow.policySync?.status, 'synced');
+    assert.equal(okStatus.workflow.policySync?.verified, true);
+
+    const failCreate = await post('projects/create', {
+      name: '凭据同步失败项目',
+      product: '产品乙',
+      version: 'v1.0',
+      sshUsername: 'failuser',
+      sshPassword: 'FailPass!45',
+    });
+    assert.equal(failCreate.status, 201);
+    const failProjectId = ((await failCreate.json()) as { project: { id: string } }).project.id;
+    const failDetail = (await (await fetch(
+      `${harness.baseUrl}/api/user/projects/detail?id=${failProjectId}`,
+      { headers: auth },
+    )).json()) as { selectedVersionId: string };
+    const failVersionId = failDetail.selectedVersionId;
+
+    const failStart = await post('projects/workflow/start', {
+      projectId: failProjectId,
+      versionId: failVersionId,
+    });
+    assert.equal(failStart.status, 502);
+    const failBody = (await failStart.json()) as {
+      error: string;
+      policySync: { status: string; policyId: number; verified: boolean };
+    };
+    assert.match(failBody.error, /同步测试环境 SSH 凭据到 Nessus 策略 4 失败/);
+    assert.equal(failBody.policySync.status, 'failed');
+    assert.equal(failBody.policySync.verified, false);
+    assert.equal(JSON.stringify(failBody).includes('FailPass!45'), false);
+
+    const failStatus = (await (await fetch(
+      `${harness.baseUrl}/api/user/projects/workflow/status?projectId=${failProjectId}&versionId=${failVersionId}`,
+      { headers: auth },
+    )).json()) as { workflow: { status: string } };
+    assert.equal(failStatus.workflow.status, 'idle');
+
+    const failAudit = JSON.parse(
+      readFileSync(
+        join(versionDir(harness.ctx.workspaceRoot, failProjectId, failVersionId), '.vuln-patch-mg-policy-sync.json'),
+        'utf8',
+      ),
+    ) as { status: string; verified: boolean; message: string };
+    assert.equal(failAudit.status, 'failed');
+    assert.equal(failAudit.verified, false);
+    assert.match(failAudit.message, /HTTP 500/);
+    assert.equal(JSON.stringify(failAudit).includes('FailPass!45'), false);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('remediation dashboard snapshot is built from full raw scans and isolated per version', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const { createHash } = await import('node:crypto');
+  const harness = await startHarness();
+  t.after(harness.close);
+  const token = await register(harness.baseUrl, 'remediation', 'test-remediation-12345');
+  const base = harness.baseUrl + '/api/user/projects/';
+  const post = (path: string, body: object) => fetch(base + path, authJson(token, body));
+  const headers = { Authorization: 'Bearer ' + token };
+  const target = '192.0.2.20';
+  const projectId = (await (await post('create', { name: '修复看板验证', envUrl: target })).json()).project.id;
+  const versionA = (await (await post('versions/create', { projectId, number: 'v1' })).json()).version.id;
+  const versionB = (await (await post('versions/create', { projectId, number: 'v2' })).json()).version.id;
+  const versionC = (await (await post('versions/create', { projectId, number: 'v3' })).json()).version.id;
+  const script = join(import.meta.dirname, '../../skills/vuln-patch-mg/scripts/workflow.mjs');
+  const folderOf = (versionId: string) => join(harness.ctx.workspaceRoot, projectId, 'versions', versionId);
+  const runnerFor = (folder: string) => (...args: string[]) =>
+    JSON.parse(execFileSync(process.execPath, [script, folder, ...args], { encoding: 'utf8', stdio: 'pipe' }));
+  const findings = (
+    pluginId: number,
+    name: string,
+    severity: string,
+    count: number,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    plugin_id: pluginId,
+    name,
+    count,
+    severity,
+    plugin_family: 'Web Servers',
+    plugin_output: `Path : /opt/plugin-${pluginId}.jar`,
+    description: `${name} 漏洞描述`,
+    solution: `修复 ${name}`,
+    references: [`https://example.test/${pluginId}`],
+    ...extra,
+  });
+  const scan = (
+    run: (...args: string[]) => unknown,
+    folder: string,
+    phase: string,
+    scanId: string,
+    vulnerabilities: Array<Record<string, unknown>>,
+  ) => {
+    run('started', scanId);
+    const now = new Date();
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now);
+    const date = new Date(today + 'T00:00:00Z');
+    date.setUTCDate(date.getUTCDate() - 1);
+    const day = date.toISOString().slice(0, 10);
+    const path = join(folder, 'result.json');
+    writeFileSync(path, JSON.stringify({
+      policy: { verified: true, policy_id: 4, published_through: day, modified_through: day },
+      result: {
+        target,
+        scan_id: scanId,
+        simulated: false,
+        complete: true,
+        status: 'completed',
+        start_time: now,
+        end_time: now,
+        hosts: [{ host: target, credentialed: true }],
+        summary: { total_hosts: 1, total_vulnerabilities: vulnerabilities.length },
+        vulnerabilities,
+      },
+    }));
+    return run(phase, path) as { next: string };
+  };
+  const detailOf = async (versionId: string) => (await (
+    await fetch(base + 'detail?id=' + projectId + '&versionId=' + versionId, { headers })
+  ).json()) as { selectedVersionId: string; remediation: RemediationSnapshotDto };
+
+  // Version A: baseline -> patch -> first rescan -> restore/reinstall -> second rescan.
+  const folderA = folderOf(versionA);
+  const runA = runnerFor(folderA);
+  runA('begin', target);
+  const baselineFindings = [
+    findings(10, 'Apache Log4j2 RCE', 'critical', 2, {
+      cvss_score: 9.8,
+      affected_systems: ['prod-web-01', 'prod-web-02'],
+      plugin_family: 'Web Servers',
+      plugin_output: 'Path : /opt/app/log4j-core.jar\n更多输出细节',
+      description: '日志组件存在远程代码执行漏洞',
+      solution: '升级到 2.17.1',
+      references: ['https://example.test/log4j'],
+    }),
+    findings(11, 'OpenSSL 心脏出血', 'high', 3, {
+      plugin_family: 'SSL',
+      affected_systems: [],
+      plugin_output: 'Path : /usr/lib/libssl.so',
+    }),
+    findings(12, 'SSH 弱加密算法', 'medium', 4, { cvss_score: 5.3, plugin_family: 'SSH' }),
+    findings(13, 'TLS 弱协议', 'low', 4, { cvss_score: 3.1, plugin_family: 'TLS' }),
+  ];
+  assert.equal(scan(runA, folderA, 'baseline', '31', baselineFindings).next, 'report');
+  runA('report');
+  const patchFile = 'fix-demo.tar.gz';
+  writeFileSync(join(folderA, 'patches', patchFile), 'fixture');
+  const hash = createHash('sha256').update('fixture').digest('hex');
+  const coverageName = '补丁覆盖与阻塞报告-v1.md';
+  writeFileSync(join(folderA, 'reports', coverageName),
+    '# 补丁覆盖与阻塞报告\n\n## 补丁覆盖范围\n\n- 已覆盖目标漏洞\n\n' +
+    '## 阻塞点说明\n\n- 无阻塞项\n\n## 风险评估\n\n- 残留风险低\n');
+  assert.equal((runA('package', patchFile, hash, coverageName) as { next: string }).next, 'coverage');
+  assert.equal((runA('accept') as { next: string }).next, 'install');
+  runA('install', hash);
+  assert.equal(scan(runA, folderA, 'first', '32', [
+    findings(13, 'TLS 弱协议', 'low', 2, { cvss_score: 3.1, plugin_family: 'TLS' }),
+    findings(14, '版本信息泄露', 'info', 1, { cvss_score: 0 }),
+  ]).next, 'restore');
+  runA('restore', 'ops-7');
+  runA('reinstall', hash);
+  assert.equal(scan(runA, folderA, 'second', '33', [
+    findings(13, 'TLS 弱协议', 'low', 1, { cvss_score: 3.1, plugin_family: 'TLS' }),
+    findings(14, '版本信息泄露', 'info', 2, { cvss_score: 0 }),
+  ]).next, 'ready');
+
+  // Version B: baseline only, with different data to verify version isolation.
+  const folderB = folderOf(versionB);
+  const runB = runnerFor(folderB);
+  runB('begin', target);
+  assert.equal(scan(runB, folderB, 'baseline', '41', [
+    findings(20, '弱口令', 'low', 1, { cvss_score: 2.1 }),
+  ]).next, 'report');
+
+  const detailA = await detailOf(versionA);
+  assert.equal(detailA.selectedVersionId, versionA);
+  const remediationA = detailA.remediation;
+  assert.equal(remediationA.versionId, versionA);
+  assert.equal(remediationA.available, true);
+  assert.equal(remediationA.baseline?.phase, 'baseline');
+  assert.equal(remediationA.baseline?.phaseLabel, '初次扫描');
+  assert.equal(remediationA.baseline?.scanId, '31');
+  assert.match(remediationA.baseline?.fileName ?? '', /^Nessus-初扫-/);
+  assert.equal(remediationA.baseline?.target, target);
+  assert.equal(remediationA.baseline?.total, 13);
+  assert.deepEqual(remediationA.baseline?.severity, { critical: 2, high: 3, medium: 4, low: 4, info: 0 });
+  assert.equal(remediationA.baseline?.vulnerabilities.length, 4);
+  const log4j = remediationA.baseline!.vulnerabilities.find(item => item.pluginId === '10')!;
+  assert.equal(log4j.id, 'plugin-10');
+  assert.equal(log4j.name, 'Apache Log4j2 RCE');
+  assert.equal(log4j.severity, 'critical');
+  assert.equal(log4j.cvssScore, 9.8);
+  assert.equal(log4j.count, 2);
+  assert.equal(log4j.pluginFamily, 'Web Servers');
+  assert.deepEqual(log4j.affectedSystems, ['prod-web-01', 'prod-web-02']);
+  assert.equal(log4j.affectedAsset, 'prod-web-01, prod-web-02');
+  assert.deepEqual(log4j.paths, ['/opt/app/log4j-core.jar']);
+  assert.match(log4j.pluginOutput, /更多输出细节/);
+  assert.equal(log4j.description, '日志组件存在远程代码执行漏洞');
+  assert.equal(log4j.remediation, '升级到 2.17.1');
+  assert.deepEqual(log4j.references, ['https://example.test/log4j']);
+  const openssl = remediationA.baseline!.vulnerabilities.find(item => item.pluginId === '11')!;
+  assert.equal(openssl.cvssScore, null);
+  assert.deepEqual(openssl.affectedSystems, []);
+  assert.equal(openssl.affectedAsset, target);
+  assert.deepEqual(openssl.paths, ['/usr/lib/libssl.so']);
+
+  assert.deepEqual(remediationA.rescans.map(item => item.phase), ['first', 'second']);
+  assert.equal(remediationA.rescans[0]!.phaseLabel, '首次复扫');
+  assert.equal(remediationA.rescans[0]!.total, 3);
+  assert.equal(remediationA.latestRescan?.phase, 'second');
+  assert.equal(remediationA.latestRescan?.phaseLabel, '恢复重装后复扫');
+  assert.equal(remediationA.latestRescan?.total, 3);
+  assert.deepEqual(remediationA.chart, [
+    { key: 'critical', label: '严重', initial: 2, rescan: 0 },
+    { key: 'high', label: '高危', initial: 3, rescan: 0 },
+    { key: 'medium', label: '中危', initial: 4, rescan: 0 },
+    { key: 'low', label: '低危', initial: 4, rescan: 1 },
+    { key: 'info', label: '信息泄露', initial: 0, rescan: 2 },
+  ]);
+  assert.equal(remediationA.coverage.fixed, 12);
+  assert.equal(remediationA.coverage.unfixed, 3);
+  assert.equal(remediationA.coverage.total, 15);
+  assert.equal(remediationA.coverage.ratio, 0.8);
+  assert.equal(remediationA.coverage.patchName, patchFile);
+  assert.equal(remediationA.unfixed.length, 2);
+  const partial = remediationA.unfixed.find(item => item.pluginId === '13')!;
+  assert.equal(partial.severity, 'low');
+  assert.equal(partial.count, 1);
+  assert.equal(partial.baselineCount, 4);
+  assert.equal(partial.reason, '补丁仅部分修复：初次扫描 4 个实例，恢复重装后复扫仍有 1 个实例未修复');
+  const fresh = remediationA.unfixed.find(item => item.pluginId === '14')!;
+  assert.equal(fresh.severity, 'info');
+  assert.equal(fresh.count, 2);
+  assert.equal(fresh.baselineCount, 0);
+  assert.equal(fresh.reason, '恢复重装后复扫新发现漏洞，当前补丁未覆盖（2 个实例）');
+  assert.equal(remediationA.unfixed.reduce((sum, item) => sum + item.count, 0), remediationA.coverage.unfixed);
+  assert.equal(remediationA.chart.reduce((sum, item) => sum + item.initial, 0), remediationA.baseline!.total);
+  assert.equal(remediationA.chart.reduce((sum, item) => sum + item.rescan, 0), remediationA.latestRescan!.total);
+
+  const detailB = await detailOf(versionB);
+  assert.equal(detailB.remediation.versionId, versionB);
+  assert.equal(detailB.remediation.baseline?.vulnerabilities[0]?.name, '弱口令');
+  assert.equal(detailB.remediation.baseline?.vulnerabilities.some(item => item.pluginId === '10'), false);
+  assert.deepEqual(detailB.remediation.rescans, []);
+  assert.equal(detailB.remediation.latestRescan, null);
+  assert.deepEqual(detailB.remediation.chart, [
+    { key: 'critical', label: '严重', initial: 0, rescan: 0 },
+    { key: 'high', label: '高危', initial: 0, rescan: 0 },
+    { key: 'medium', label: '中危', initial: 0, rescan: 0 },
+    { key: 'low', label: '低危', initial: 1, rescan: 0 },
+    { key: 'info', label: '信息泄露', initial: 0, rescan: 0 },
+  ]);
+  assert.deepEqual(detailB.remediation.coverage, { fixed: 0, unfixed: 1, total: 1, ratio: 0 });
+  assert.equal(detailB.remediation.unfixed.length, 1);
+  assert.equal(detailB.remediation.unfixed[0]!.reason, '尚未完成补丁复扫验证，初次扫描检出 1 个实例待修复');
+
+  const detailC = await detailOf(versionC);
+  assert.equal(detailC.remediation.versionId, versionC);
+  assert.equal(detailC.remediation.available, false);
+  assert.equal(detailC.remediation.baseline, null);
+  assert.deepEqual(detailC.remediation.rescans, []);
+  assert.equal(detailC.remediation.latestRescan, null);
+  assert.equal(detailC.remediation.unfixed.length, 0);
+  assert.equal(detailC.remediation.coverage.total, 0);
+  assert.equal(detailC.remediation.coverage.ratio, 0);
+  assert.match(detailC.remediation.message ?? '', /暂无原始扫描数据/);
+  assert.ok(detailC.remediation.chart.every(item => item.initial === 0 && item.rescan === 0));
+
+  const statusResponse = await fetch(
+    base + 'workflow/status?projectId=' + projectId + '&versionId=' + versionA, { headers });
+  assert.equal(statusResponse.status, 200);
+  const status = (await statusResponse.json()) as { remediation?: RemediationSnapshotDto };
+  assert.ok(status.remediation);
+  assert.equal(status.remediation.versionId, versionA);
+  assert.equal(status.remediation.coverage.total, 15);
+  assert.deepEqual(status.remediation.chart, remediationA.chart);
+  assert.equal(status.remediation.unfixed.length, 2);
+});
+
+test('normal user AI sessions follow the selected version and are visible to all users', async t => {
+  const harness = await startHarness();
+  t.after(harness.close);
+  const normalToken = await register(harness.baseUrl, 'member-ai-scope', 'test-ai-scope-12345');
+  const adminToken = await login(harness.baseUrl, 'admin', 'Admin@12345');
+  const base = harness.baseUrl + '/api/user/';
+  const post = (path: string, body: object, token = normalToken) =>
+    fetch(base + path, authJson(token, body));
+  const projectId = (await (await post('projects/create', { name: 'AI 版本会话隔离' })).json()).project.id as string;
+  const make = async (number: string) =>
+    (await (await post('projects/versions/create', { projectId, number })).json()).version.id as string;
+  const first = await make('v1');
+  const second = await make('v2');
+  const currentStatus = harness.ctx.ai.status();
+  harness.ctx.ai.status = () => ({ ...currentStatus, configured: true, missing: [] });
+  harness.ctx.ai.chat = async input => ({
+    sessionId: input.sessionId ?? 'unused',
+    reply: '已收到',
+    finishReason: 'stop',
+  });
+  assert.equal((await post('ai/chat', { projectId, versionId: first, message: '第一版问题' })).status, 200);
+  assert.equal((await post('ai/chat', { projectId, versionId: second, message: '第二版问题' })).status, 200);
+
+  const normalHeaders = { Authorization: 'Bearer ' + normalToken };
+  const detail = (await (await fetch(
+    `${base}projects/detail?id=${projectId}&versionId=${second}`, { headers: normalHeaders },
+  )).json()) as { sessions: Array<{ versionId?: string }> };
+  assert.deepEqual(detail.sessions.map(session => session.versionId), [second]);
+  const firstSessions = (await (await fetch(
+    `${base}projects/sessions?id=${projectId}&versionId=${first}`, { headers: normalHeaders },
+  )).json()) as { sessions: Array<{ versionId?: string }> };
+  assert.deepEqual(firstSessions.sessions.map(session => session.versionId), [first]);
+  const allSessions = (await (await fetch(
+    `${base}projects/sessions?id=${projectId}`, { headers: normalHeaders },
+  )).json()) as { sessions: Array<{ versionId?: string }> };
+  assert.deepEqual(allSessions.sessions.map(session => session.versionId).sort(), [first, second].sort());
+
+  const adminSessions = await fetch(
+    `${base}projects/sessions?id=${projectId}&versionId=${first}`,
+    { headers: { Authorization: 'Bearer ' + adminToken } },
+  );
+  assert.equal(adminSessions.status, 200);
+  const adminSessionsBody = (await adminSessions.json()) as { sessions: Array<{ versionId?: string }> };
+  assert.deepEqual(adminSessionsBody.sessions.map(session => session.versionId), [first]);
 });

@@ -36,15 +36,25 @@ function resolveSettings(config) {
 
 // Only the DSH HTTP router can admit a request. Never trust identity headers
 // or expose a second listener that could bypass the host's session checks.
-async function mountPortal(ctx, settings) {
+async function mountPortal(ctx, settings, db) {
   if (!existsSync(resolve(settings.root, 'web/dist/index.html'))) {
     throw new Error('VulnInsight frontend missing. Run npm run build:plugin and install plugin/dist/vulninsight.');
   }
   const { createApp } = await import(pathToFileURL(resolve(settings.root, 'server/dist/app.js')).href);
   const admitted = new WeakSet();
+  const account = db.prepare(`
+    SELECT u.id, u.username, u.is_admin FROM portal_sessions s JOIN portal_users u ON u.id = s.user_id
+    WHERE s.workbench_hash = ? AND s.expires_at > ?
+  `);
   const portal = createApp({
     dbPath: settings.portalDb, workspaceRoot: settings.workspaceRoot,
     isDshOwner: req => admitted.has(req),
+    resolveDshUser: req => {
+      const cookie = req.headers.cookie?.match(/(?:^|;\s*)vi_workbench=([a-f0-9]{64})(?:;|$)/);
+      if (!cookie) return undefined;
+      const hash = createHash('sha256').update(cookie[1]).digest('hex');
+      return account.get(hash, Date.now());
+    },
   });
   ctx.effect(() => () => portal.close());
   const path = '/vulninsight/portal';
@@ -81,7 +91,7 @@ function registerPlugin(ctx, db, settings, createWorkbenchContext) {
         try {
           const snapshot = projectContext(cwd, session.id);
           if (!snapshot) return '';
-          return '版本处理流程仅整理已有报告、补丁和验证记录，不执行扫描、远程操作或安装。\n' + snapshot;
+          return '处理漏洞流程时请读取并遵循 vuln-patch-mg skill（workspace.patchSkillDir/SKILL.md），严格按当前版本资料、目标和进度执行。\n' + snapshot;
         } catch {
           scope.logger.warn('Project context temporarily unavailable');
           return 'VulnInsight 当前项目资料暂时不可用，请勿沿用旧快照。';
@@ -91,8 +101,8 @@ function registerPlugin(ctx, db, settings, createWorkbenchContext) {
   });
   const login = portalOrigin + '/?workbench=1';
   const lookup = db.prepare(`
-    SELECT s.user_id FROM portal_sessions s JOIN portal_users u ON u.id = s.user_id
-    WHERE s.workbench_hash = ? AND s.expires_at > ? AND u.is_admin = 1
+    SELECT s.user_id FROM portal_sessions s
+    WHERE s.workbench_hash = ? AND s.expires_at > ?
   `);
   const peers = new Map();
   function valid(hash) {
@@ -161,11 +171,9 @@ function registerPlugin(ctx, db, settings, createWorkbenchContext) {
           res.writeHead(405, { Allow: 'GET' }).end();
           return;
         }
-        let owner;
         if (authEnabled) {
           const hash = session(req);
-          owner = hash && lookup.get(hash, Date.now());
-          if (!owner) {
+          if (!hash || !lookup.get(hash, Date.now())) {
             res.writeHead(401).end();
             return;
           }
@@ -176,8 +184,7 @@ function registerPlugin(ctx, db, settings, createWorkbenchContext) {
           return;
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(entries.filter(entry => !owner || entry.userId === owner.user_id)
-          .map(({ projectId, workspaceId }) => ({ projectId, workspaceId }))));
+        res.end(JSON.stringify(entries.map(({ projectId, workspaceId }) => ({ projectId, workspaceId }))));
       },
     }));
     refresh();
@@ -218,9 +225,9 @@ export async function apply(ctx, config = {}) {
   if (typeof createWorkbenchContext !== 'function') {
     throw new Error('VulnInsight project context module did not export createWorkbenchContext');
   }
-  if (!settings.portalOrigin) await mountPortal(ctx, settings);
   const db = new DatabaseSync(settings.portalDb, { readOnly: true });
   try {
+    if (!settings.portalOrigin) await mountPortal(ctx, settings, db);
     registerPlugin(ctx, db, settings, createWorkbenchContext);
   } catch (error) {
     db.close();

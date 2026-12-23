@@ -8,25 +8,17 @@ import type { OwnerProjectDto, ProjectDetailDto, TestEnvDto } from '../../lib/ty
 import { cn, formatDateTime } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { Card } from '../ui/card';
-import { ProductVersions, type ProductVersionsProps } from './product-versions';
-import { RemediationDashboard } from './remediation-dashboard';
 
 interface OverviewProps {
   detail: ProjectDetailDto;
-  versionManager: ProductVersionsProps;
   onEditEnvironment: () => void;
 }
 
-export function ProjectOverview({ detail, versionManager, onEditEnvironment }: OverviewProps) {
+export function ProjectOverview({ detail, onEditEnvironment }: OverviewProps) {
   const { project } = detail;
-  const selectedVersion = versionManager.versions.find(v => v.id === versionManager.selectedId);
   return (
     <div className="space-y-3 [overflow-wrap:anywhere]">
-      {selectedVersion && <RemediationDashboard key={selectedVersion.id} version={selectedVersion} detail={detail} />}
-      <div className="grid gap-3 @min-[820px]:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
-        <ProjectInfo project={project} onEditEnvironment={onEditEnvironment} />
-        <ProductVersions {...versionManager} />
-      </div>
+      <ProjectInfo project={project} onEditEnvironment={onEditEnvironment} />
     </div>
   );
 }

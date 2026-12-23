@@ -103,7 +103,7 @@ export default function App() {
     );
   }
 
-  if ((route.name === 'admin' || route.name === 'harness') && !user.isAdmin) {
+  if (route.name === 'harness' && !user.isAdmin) {
     return (
       <div className="page-glow flex min-h-svh items-center justify-center bg-background px-4 text-foreground">
         <div className="w-full max-w-md rounded-2xl border border-border bg-card p-8 text-center shadow-xl shadow-slate-950/[0.04]">
@@ -141,7 +141,7 @@ export default function App() {
       onToggleTheme={toggleTheme} breadcrumb={breadcrumb} embedded={embedded}>
       {route.name === 'admin' ? <DashboardPage />
         : route.name === 'harness' ? <HarnessPage />
-        : route.name === 'projects' ? <ProjectsPage user={user} />
+        : route.name === 'projects' ? <ProjectsPage />
         : <ProjectDetailPage key={route.id} projectId={route.id} nativeChat={nativeChat} />}
     </AppShell>
   );

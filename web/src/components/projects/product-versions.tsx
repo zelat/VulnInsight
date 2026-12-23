@@ -1,110 +1,13 @@
 import { useState, type FormEvent } from 'react';
-import { Check, Loader2, Pause, Pencil, Play, Tag, Tags, Trash2, Workflow } from 'lucide-react';
+import { Check, Loader2, Pause, Play, Workflow } from 'lucide-react';
 import { ApiError, saveProductVersion } from '../../lib/api';
-import { PIPELINE_STAGE_LABELS, PIPELINE_STAGES, stageIndex } from '../../lib/projects';
+import { PIPELINE_STAGES, stageIndex } from '../../lib/projects';
 import type { PipelineStage, ProductVersionDto, VersionWorkflowRunDto, VersionWorkflowStatus } from '../../lib/types';
-import { cn, formatDateTime, formatNumber } from '../../lib/utils';
+import { cn, formatDateTime } from '../../lib/utils';
 import { Card } from '../ui/card';
 import { Button } from '../ui/button';
 import { Dialog } from '../ui/dialog';
 import { Input, Textarea } from '../ui/input';
-
-export interface ProductVersionsProps {
-  versions: ProductVersionDto[];
-  selectedId: string;
-  busy: boolean;
-  onSelect: (id: string) => void;
-  onEdit: (version: ProductVersionDto) => void;
-  onDelete: (version: ProductVersionDto) => void;
-}
-
-export function ProductVersions(props: ProductVersionsProps) {
-  return (
-    <Card className="flex min-w-0 flex-col p-4 @2xl:px-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-[15px] font-semibold">
-          <Tag className="size-[17px] text-primary" aria-hidden />版本管理
-        </h2>
-        <span className="text-xs text-muted-foreground">共 {formatNumber(props.versions.length)} 个版本</span>
-      </div>
-      <VersionRows {...props} />
-    </Card>
-  );
-}
-
-function VersionRows({ versions, selectedId, busy, onSelect, onEdit, onDelete }: ProductVersionsProps) {
-  if (!versions.length) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 py-6 text-center">
-        <Tags className="size-6 text-muted-foreground/70" aria-hidden />
-        <p className="text-sm font-medium">暂无产品版本</p>
-        <p className="text-xs text-muted-foreground">点击上方「新建版本」，按版本管理扫描记录和交付产物。</p>
-      </div>
-    );
-  }
-
-  return (
-    <ul aria-label="项目版本" className="mt-3 max-h-60 space-y-2 overflow-y-auto">
-      {versions.map(version => {
-        const selected = version.id === selectedId;
-        return (
-          <li key={version.id} aria-current={selected || undefined} className={cn(
-            'rounded-lg border px-3 py-2',
-            selected ? 'border-primary/25 bg-primary/5' : 'border-border',
-          )}>
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <h3 className="text-sm font-semibold">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => onSelect(version.id)}
-                    title={selected ? `当前版本 ${version.number}` : `切换至版本 ${version.number}`}
-                    className={cn(
-                      'text-left underline-offset-4 transition-colors enabled:hover:text-primary enabled:hover:underline disabled:opacity-60',
-                      selected && 'text-primary',
-                    )}
-                  >
-                    {version.number}
-                  </button>
-                </h3>
-                <span className="rounded bg-muted px-2 py-0.5 text-xs text-foreground">
-                  流程状态：{PIPELINE_STAGE_LABELS[version.pipelineStage]}
-                </span>
-                {selected && (
-                  <span className="inline-flex items-center gap-1 text-xs text-primary">
-                    <Check className="size-3.5" />当前版本
-                  </span>
-                )}
-              </div>
-              <div className="ml-auto flex items-center gap-0.5">
-                {!selected && (
-                  <button type="button" disabled={busy} onClick={() => onSelect(version.id)}
-                    className="h-8 px-1 text-xs font-medium text-primary hover:underline disabled:opacity-50">
-                    切换版本
-                  </button>
-                )}
-                <Button size="iconSm" variant="ghost" disabled={busy} onClick={() => onEdit(version)}
-                  aria-label={`编辑版本 ${version.number}`} title="编辑版本">
-                  <Pencil className="size-3.5" />
-                </Button>
-                <Button size="iconSm" variant="ghost" disabled={busy} aria-label={`删除版本 ${version.number}`}
-                  title="删除空版本" onClick={() => onDelete(version)} className="hover:text-destructive">
-                  <Trash2 className="size-3.5" />
-                </Button>
-              </div>
-            </div>
-            {version.description && <p className="mb-1 whitespace-pre-wrap text-[13px]">{version.description}</p>}
-            <p className="text-xs tabular-nums text-muted-foreground">
-              创建于 {formatDateTime(version.createdAt)}
-              {version.updatedAt !== version.createdAt && <> · 更新于 {formatDateTime(version.updatedAt)}</>}
-            </p>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
 
 export type VersionWorkflowAction = 'start' | 'pause' | 'resume';
 
@@ -136,6 +39,7 @@ export function VersionWorkflow({ version, busy, stageBusy, onStageChange, workf
   onWorkflowAction?: (action: VersionWorkflowAction) => void;
 }) {
   const current = stageIndex(version.pipelineStage);
+  const visibleStages = PIPELINE_STAGES.filter(stage => stage.value !== 'release');
   const status = workflow?.status ?? 'idle';
   const actionBusy = workflowBusy && workflowAction !== null;
   return (
@@ -190,7 +94,7 @@ export function VersionWorkflow({ version, busy, stageBusy, onStageChange, workf
         <p role="alert" className="mt-2 text-xs text-destructive">{workflow.error}</p>
       )}
       <ol className="mt-4 -mx-2 grid grid-cols-3 gap-y-3 @sm:mx-0 @lg:grid-cols-6" aria-label="版本阶段">
-        {PIPELINE_STAGES.map((stage, index) => {
+        {visibleStages.map((stage, index) => {
           const done = index < current;
           const active = index === current;
           return (

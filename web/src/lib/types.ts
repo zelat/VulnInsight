@@ -1,6 +1,6 @@
 export type LifecycleStatus = 'not_started' | 'in_progress' | 'delayed' | 'completed' | 'terminated';
 
-export type PipelineStage = 'vuln_scan' | 'vuln_report' | 'patch_dev' | 'patch_install' | 'vuln_verify' | 'verify_done' | 'release';
+export type PipelineStage = 'vuln_scan' | 'vuln_report' | 'patch_dev' | 'patch_review' | 'patch_install' | 'vuln_verify' | 'verify_done' | 'release';
 
 export interface ProjectDto {
   id: string;
@@ -167,6 +167,15 @@ export interface ProjectSessionDto {
 
 export type VersionWorkflowStatus = 'idle' | 'running' | 'paused' | 'completed' | 'failed';
 
+export interface PolicyCredentialSyncRecord {
+  status: 'synced' | 'skipped' | 'failed';
+  policyId: number;
+  username?: string;
+  verified: boolean;
+  syncedAt: string;
+  message: string;
+}
+
 export interface VersionWorkflowRunDto {
   projectId: string;
   versionId: string;
@@ -176,10 +185,20 @@ export interface VersionWorkflowRunDto {
   message: string;
   error: string;
   revision: number;
+  policySync?: PolicyCredentialSyncRecord;
   startedAt?: string;
   pausedAt?: string;
   completedAt?: string;
   updatedAt: string;
+}
+
+export interface VersionWorkflowStatusSnapshot {
+  workflow: VersionWorkflowRunDto;
+  summary?: VersionSummaryDto;
+  patchWorkflow?: ProjectDetailDto['patchWorkflow'];
+  scans?: ScanRecordDto[];
+  artifacts?: ProjectDetailDto['artifacts'];
+  remediation?: ProjectDetailDto['remediation'];
 }
 
 export interface SessionMessageDto {
@@ -204,6 +223,73 @@ export interface VersionSummaryDto {
   workflowMessage?: string;
   reports: VersionSummaryReportDto[];
   patches: ArtifactFileDto[];
+  coverageReport?: ArtifactFileDto;
+}
+
+export type RemediationSeverityKey = keyof SeverityCounts;
+
+export interface RemediationVulnerabilityDto {
+  id: string;
+  pluginId: string;
+  name: string;
+  severity: RemediationSeverityKey;
+  cvssScore: number | null;
+  count: number;
+  pluginFamily: string;
+  affectedSystems: string[];
+  affectedAsset: string;
+  paths: string[];
+  pluginOutput: string;
+  description: string;
+  remediation: string;
+  references: string[];
+}
+
+export interface RemediationScanDto {
+  phase: 'baseline' | 'first' | 'second';
+  phaseLabel: string;
+  scanId: string;
+  fileName: string;
+  target: string;
+  startedAt: string;
+  finishedAt: string;
+  valid: boolean;
+  total: number;
+  severity: SeverityCounts;
+  vulnerabilities: RemediationVulnerabilityDto[];
+}
+
+export interface RemediationChartCategoryDto {
+  key: RemediationSeverityKey;
+  label: string;
+  initial: number;
+  rescan: number;
+}
+
+export interface RemediationCoverageDto {
+  fixed: number;
+  unfixed: number;
+  total: number;
+  ratio: number;
+  patchName?: string;
+}
+
+export interface RemediationUnfixedVulnerabilityDto extends RemediationVulnerabilityDto {
+  reason: string;
+  phase: 'baseline' | 'first' | 'second';
+  baselineCount: number;
+}
+
+export interface RemediationSnapshotDto {
+  versionId: string;
+  available: boolean;
+  message?: string;
+  baseline: RemediationScanDto | null;
+  rescans: RemediationScanDto[];
+  latestRescan: RemediationScanDto | null;
+  chart: RemediationChartCategoryDto[];
+  coverage: RemediationCoverageDto;
+  unfixed: RemediationUnfixedVulnerabilityDto[];
 }
 
 export interface VersionWorkflowStartResult {
@@ -211,8 +297,25 @@ export interface VersionWorkflowStartResult {
   prompt: string;
 }
 
+export interface PatchReviewDto {
+  status: 'pending' | 'accepted' | 'rework';
+  patch: string;
+  feedback: string;
+  at: string;
+}
+
+export interface PatchWorkflowDto {
+  ready: boolean;
+  message: string;
+  stage: PipelineStage;
+  patch?: { name: string; hash?: string };
+  report?: string;
+  coverageReport?: { name: string; hash: string };
+  review?: PatchReviewDto;
+}
+
 export interface ProjectDetailDto {
-  patchWorkflow?: { ready: boolean; message: string; stage: PipelineStage; patch?: { name: string }; report?: string };
+  patchWorkflow?: PatchWorkflowDto;
   productVersions: ProductVersionDto[];
   selectedVersionId: string | null;
   project: OwnerProjectDto;
@@ -223,6 +326,7 @@ export interface ProjectDetailDto {
   };
   patchLinks: PatchLinkDto[];
   versionSummaries?: VersionSummaryDto[];
+  remediation?: RemediationSnapshotDto;
   versions: ProjectVersionDto[];
   sessions: ProjectSessionDto[];
   workflow?: VersionWorkflowRunDto;

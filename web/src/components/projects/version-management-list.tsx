@@ -1,4 +1,6 @@
-import { Check, Download, FileText, Pencil, Tag, Tags, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import { Check, Download, FileText, Loader2, Pencil, Tag, Tags, Trash2 } from 'lucide-react';
+import { artifactInlineUrl, fetchArtifactBlob } from '../../lib/api';
 import { PIPELINE_STAGE_LABELS, SEVERITY_META } from '../../lib/projects';
 import type {
   ArtifactFileDto,
@@ -11,6 +13,8 @@ import type {
 import { cn, formatNumber } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { Card } from '../ui/card';
+import { Dialog } from '../ui/dialog';
+import { MarkdownContent } from '../ui/markdown';
 
 interface Props {
   detail: ProjectDetailDto;
@@ -18,7 +22,6 @@ interface Props {
   onSelect: (id: string) => void;
   onEdit: (version: ProductVersionDto) => void;
   onDelete: (version: ProductVersionDto) => void;
-  onOpen: (versionId: string, file: ArtifactFileDto) => void;
   onDownload: (versionId: string, file: ArtifactFileDto) => void;
 }
 
@@ -29,12 +32,13 @@ const columns = [
   '扫描结果',
   '漏扫报告',
   '补丁下载链接',
+  '补丁覆盖与阻塞报告',
   '复扫时间',
   '复扫结果',
   '复扫报告',
 ];
 
-const widths = ['11%', '10%', '8%', '14%', '13%', '14%', '10%', '10%', '10%'];
+const widths = ['10%', '9%', '7%', '12%', '11%', '11%', '12%', '10%', '9%', '9%'];
 
 function calendarDate(value?: string) {
   // Keep the calendar day written in the report, regardless of the viewer's timezone.
@@ -65,18 +69,47 @@ function phaseFromName(name: string): VersionSummaryReportDto['phase'] {
   return 'other';
 }
 
-function fallbackSummary(detail: ProjectDetailDto, version: ProductVersionDto): VersionSummaryDto {
+function isCoverageReportFile(name: string): boolean {
+  return /\.(md|markdown)$/i.test(name) && /(补丁覆盖.*阻塞|patch[-_ ]?coverage)/i.test(name);
+}
+
+function resolveSummary(
+  detail: ProjectDetailDto,
+  version: ProductVersionDto,
+  summary?: VersionSummaryDto,
+): VersionSummaryDto {
   const selected = detail.selectedVersionId === version.id;
+  const scanByFile = new Map((selected ? detail.scans : []).map(scan => [scan.fileName, scan]));
+  const fallbackReports = selected ? detail.artifacts.reports : [];
+  const coverageReport = summary?.coverageReport
+    ?? fallbackReports.find(file => isCoverageReportFile(file.name));
+  const reports = summary?.reports?.length
+    ? summary.reports.map(report => ({
+        ...report,
+        phase: report.phase ?? phaseFromName(report.file.name),
+        scan: report.scan ?? scanByFile.get(report.file.name),
+      }))
+    : fallbackReports.map(file => ({
+        file,
+        phase: phaseFromName(file.name),
+        scan: scanByFile.get(file.name),
+      }));
+  const visibleReports = reports.filter(report =>
+    report.file !== coverageReport && !isCoverageReportFile(report.file.name));
+  const patches = summary?.patches?.length
+    ? summary.patches
+    : selected
+      ? detail.artifacts.patches
+      : [];
   return {
     versionId: version.id,
-    pipelineStage: selected && detail.patchWorkflow ? detail.patchWorkflow.stage : version.pipelineStage,
-    workflowMessage: selected ? detail.patchWorkflow?.message : undefined,
-    reports: (selected ? detail.artifacts.reports : []).map(file => ({
-      file,
-      phase: phaseFromName(file.name),
-      scan: detail.scans.find(scan => scan.fileName === file.name),
-    })),
-    patches: selected ? detail.artifacts.patches : [],
+    pipelineStage: summary?.pipelineStage
+      ?? (selected && detail.patchWorkflow ? detail.patchWorkflow.stage : version.pipelineStage),
+    workflowMessage: summary?.workflowMessage
+      ?? (selected ? detail.patchWorkflow?.message : undefined),
+    reports: visibleReports,
+    patches,
+    coverageReport,
   };
 }
 
@@ -124,18 +157,23 @@ function SeverityResult({ scan }: { scan?: ScanRecordDto }) {
   );
 }
 
-function ReportLink({ report, onOpen, onDownload }: {
+function ReportLink({ report, href, onDownload }: {
   report: VersionSummaryReportDto;
-  onOpen: () => void;
+  href: string;
   onDownload: () => void;
 }) {
   return (
-    <div className="flex min-w-0 items-center gap-0.5">
-      <button type="button" className="flex min-w-0 items-center gap-1.5 text-left text-primary hover:underline"
-        title={report.file.name} onClick={onOpen}>
+    <div className="flex min-w-0 max-w-full items-center gap-0.5">
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="flex min-w-0 max-w-full flex-1 items-center gap-1.5 text-left text-primary hover:underline"
+        title={report.file.name}
+      >
         <FileText className="size-4 shrink-0" />
-        <span className="truncate">{report.file.name}</span>
-      </button>
+        <span className="block min-w-0 flex-1 truncate">{report.file.name}</span>
+      </a>
       <Button variant="ghost" size="iconSm" aria-label={`下载 ${report.file.name}`} title="下载" onClick={onDownload}>
         <Download className="size-3.5" />
       </Button>
@@ -143,13 +181,44 @@ function ReportLink({ report, onOpen, onDownload }: {
   );
 }
 
-export function VersionManagementList({ detail, busy, onSelect, onEdit, onDelete, onOpen, onDownload }: Props) {
+export function VersionManagementList({ detail, busy, onSelect, onEdit, onDelete, onDownload }: Props) {
+  const [coverageDialog, setCoverageDialog] = useState<{
+    key: string;
+    versionNumber: string;
+    fileName: string;
+    href: string;
+    loading: boolean;
+    content?: string;
+    error?: string;
+  } | null>(null);
   const summaries = new Map((detail.versionSummaries ?? []).map(item => [item.versionId, item]));
   const totalReports = (detail.versionSummaries ?? []).reduce((sum, item) => sum + item.reports.length, 0);
   const totalPatches = (detail.versionSummaries ?? []).reduce((sum, item) => sum + item.patches.length, 0);
 
+  const openCoverageReport = async (version: ProductVersionDto, file: ArtifactFileDto) => {
+    const key = `${version.id}:${file.name}`;
+    const href = artifactInlineUrl(detail.project.id, version.id, 'report', file.name);
+    setCoverageDialog({
+      key,
+      versionNumber: version.number,
+      fileName: file.name,
+      href,
+      loading: true,
+    });
+    try {
+      const { blob } = await fetchArtifactBlob(detail.project.id, version.id, 'report', file.name, true);
+      const content = await blob.text();
+      setCoverageDialog(current => current?.key === key ? { ...current, loading: false, content } : current);
+    } catch (error) {
+      setCoverageDialog(current => current?.key === key
+        ? { ...current, loading: false, error: error instanceof Error ? error.message : '报告加载失败' }
+        : current);
+    }
+  };
+
   return (
-    <Card className="@container min-w-0 overflow-hidden">
+    <>
+    <Card className="@container min-w-0 max-w-full overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 p-4 @2xl:px-5">
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="flex items-center gap-2 text-[15px] font-semibold">
@@ -169,8 +238,11 @@ export function VersionManagementList({ detail, busy, onSelect, onEdit, onDelete
           <p className="text-xs text-muted-foreground">点击上方「新建版本」，按版本管理扫描记录和交付产物。</p>
         </div>
       ) : (
-        <div className="overflow-x-auto border-t border-border">
-          <table aria-label="版本管理列表" className="w-full min-w-[1180px] table-fixed border-collapse text-left">
+        <div
+          className="w-full max-w-full overflow-x-auto overscroll-x-contain border-t border-border [-webkit-overflow-scrolling:touch]"
+          data-testid="version-list-scroll"
+        >
+          <table aria-label="版本管理列表" className="w-full min-w-[1360px] table-fixed border-collapse text-left">
             <thead className="bg-muted/70 text-xs text-muted-foreground">
               <tr>
                 {columns.map((label, index) => (
@@ -183,10 +255,11 @@ export function VersionManagementList({ detail, busy, onSelect, onEdit, onDelete
             <tbody>
               {detail.productVersions.map((version) => {
                 const selected = version.id === detail.selectedVersionId;
-                const summary = summaries.get(version.id) ?? fallbackSummary(detail, version);
+                const summary = resolveSummary(detail, version, summaries.get(version.id));
                 const { initial, rescans } = pickReports(summary.reports);
                 const stage = summary.pipelineStage ?? version.pipelineStage;
-                const openReport = (report: VersionSummaryReportDto) => onOpen(version.id, report.file);
+                const reportHref = (report: VersionSummaryReportDto) =>
+                  artifactInlineUrl(detail.project.id, version.id, 'report', report.file.name);
                 const downloadReport = (report: VersionSummaryReportDto) => onDownload(version.id, report.file);
                 return (
                   <tr key={version.id} aria-current={selected || undefined}
@@ -198,9 +271,9 @@ export function VersionManagementList({ detail, busy, onSelect, onEdit, onDelete
                             type="button"
                             disabled={busy}
                             onClick={() => onSelect(version.id)}
-                            title={selected ? `当前版本 ${version.number}` : `切换至版本 ${version.number}`}
+                            title={`查看版本 ${version.number} 的漏洞处理流程与修复看板`}
                             className={cn(
-                              'text-left font-medium underline-offset-4 transition-colors enabled:hover:text-primary enabled:hover:underline disabled:opacity-60',
+                              'cursor-pointer rounded-sm text-left font-medium underline-offset-4 transition-colors enabled:hover:text-primary enabled:hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-60',
                               selected && 'text-primary',
                             )}
                           >
@@ -250,22 +323,42 @@ export function VersionManagementList({ detail, busy, onSelect, onEdit, onDelete
                     </td>
 
                     <td className="px-3 py-3 align-top text-[13px]">
-                      {initial ? <ReportLink report={initial} onOpen={() => openReport(initial)}
+                      {initial ? <ReportLink report={initial} href={reportHref(initial)}
                         onDownload={() => downloadReport(initial)} /> : '—'}
                     </td>
 
-                    <td className="px-3 py-3 align-top text-[13px]">
+                    <td className="w-[14%] max-w-0 px-3 py-3 align-top text-[13px]">
                       {summary.patches.length ? (
-                        <div className="space-y-1">
+                        <div className="w-full min-w-0 max-w-full space-y-1 overflow-hidden">
                           {summary.patches.map(patch => (
-                            <button key={patch.name} type="button"
-                              className="flex min-w-0 items-center gap-1.5 text-left text-primary hover:underline"
+                            <button key={patch.name} type="button" aria-label={`下载 ${patch.name}`}
+                              className="flex w-full min-w-0 max-w-full items-center gap-1.5 text-left text-primary hover:underline"
                               title={`下载 ${patch.name}`} onClick={() => onDownload(version.id, patch)}>
                               <Download className="size-3.5 shrink-0" />
-                              <span className="truncate">{patch.name}</span>
+                              <span className="block min-w-0 flex-1 truncate">{patch.name}</span>
                             </button>
                           ))}
                         </div>
+                      ) : '—'}
+                    </td>
+
+                    <td className="w-[12%] max-w-0 px-3 py-3 align-top text-[13px]">
+                      {summary.coverageReport ? (
+                        <a
+                          href={artifactInlineUrl(detail.project.id, version.id, 'report', summary.coverageReport.name)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={summary.coverageReport.name}
+                          className="flex w-full min-w-0 max-w-full items-center gap-1.5 text-left text-primary hover:underline"
+                          onClick={event => {
+                            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                            event.preventDefault();
+                            void openCoverageReport(version, summary.coverageReport!);
+                          }}
+                        >
+                          <FileText className="size-3.5 shrink-0" />
+                          <span className="block min-w-0 flex-1 truncate">{summary.coverageReport.name}</span>
+                        </a>
                       ) : '—'}
                     </td>
 
@@ -301,7 +394,7 @@ export function VersionManagementList({ detail, busy, onSelect, onEdit, onDelete
                           {rescans.map(report => (
                             <div key={report.file.name}>
                               <span className="mb-0.5 block text-[11px] text-muted-foreground">{phaseLabel(report.phase)}</span>
-                              <ReportLink report={report} onOpen={() => openReport(report)}
+                              <ReportLink report={report} href={reportHref(report)}
                                 onDownload={() => downloadReport(report)} />
                             </div>
                           ))}
@@ -316,5 +409,40 @@ export function VersionManagementList({ detail, busy, onSelect, onEdit, onDelete
         </div>
       )}
     </Card>
+    <Dialog
+      open={Boolean(coverageDialog)}
+      onClose={() => setCoverageDialog(null)}
+      title="补丁覆盖与阻塞报告"
+      description={coverageDialog ? `${coverageDialog.versionNumber} · ${coverageDialog.fileName}` : undefined}
+      className="max-w-4xl"
+      footer={coverageDialog ? (
+        <>
+          <a
+            href={coverageDialog.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mr-auto text-xs text-primary hover:underline"
+          >
+            打开原始 Markdown
+          </a>
+          <Button variant="outline" onClick={() => setCoverageDialog(null)}>关闭</Button>
+        </>
+      ) : undefined}
+    >
+      {coverageDialog && (
+        coverageDialog.loading ? (
+          <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" />正在加载报告...
+          </div>
+        ) : coverageDialog.error ? (
+          <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+            {coverageDialog.error}
+          </p>
+        ) : (
+          <MarkdownContent content={coverageDialog.content ?? ''} />
+        )
+      )}
+    </Dialog>
+    </>
   );
 }

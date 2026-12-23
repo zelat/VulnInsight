@@ -101,8 +101,7 @@ export function buildProjectContext(
 export function createWorkbenchContext(db: Store['db'], root: string) {
   const store = new Store(db);
   const owner = db.prepare(`
-    SELECT p.user_id, CASE WHEN ? IS NULL THEN legacy.version_id ELSE a.version_id END AS version_id FROM portal_projects p
-    JOIN portal_users u ON u.id=p.user_id AND u.is_admin=1
+    SELECT CASE WHEN ? IS NULL THEN legacy.version_id ELSE a.version_id END AS version_id FROM portal_projects p
     LEFT JOIN project_ai_versions legacy ON legacy.project_id=p.id
     LEFT JOIN dsh_version_sessions a ON a.project_id=p.id AND a.session_id=?
     WHERE p.id=?
@@ -114,7 +113,7 @@ export function createWorkbenchContext(db: Store['db'], root: string) {
     if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() || realpathSync(dir) !== cwd) return '';
     const binding = owner.get(sessionId, sessionId, id);
     if (!binding) return '';
-    const project = store.findProjectByUser(id, Number(binding.user_id));
+    const project = store.findProject(id);
     return project ? buildProjectContext(store, root, project, binding.version_id?.toString()) : '';
   };
 }

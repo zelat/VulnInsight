@@ -474,12 +474,12 @@ test('connector jobs run through gRPC worker, save parsed reports and stay isola
       delete process.env.FAKE_DOCKER_SLEEP;
     }
 
-    // Outsider cannot read jobs of a project they do not own.
+    // Project jobs are visible to all authenticated users on shared projects.
     const outsiderJobs = await fetch(
       `${harness.baseUrl}/api/user/connectors/jobs?projectId=${project.id}`,
       { headers: authHeaders(otherToken) },
     );
-    assert.equal(outsiderJobs.status, 404);
+    assert.equal(outsiderJobs.status, 200);
   } finally {
     await harness.close();
   }

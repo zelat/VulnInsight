@@ -9,7 +9,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ApiError, deleteProject, fetchProjects } from '../lib/api';
-import type { OwnerProjectDto, UserDto } from '../lib/types';
+import type { OwnerProjectDto } from '../lib/types';
 import { formatNumber, cn } from '../lib/utils';
 import { navigate } from '../hooks/useHashRoute';
 import { Button } from '../components/ui/button';
@@ -18,11 +18,7 @@ import { Input } from '../components/ui/input';
 import { Dialog } from '../components/ui/dialog';
 import { ProjectFormDialog } from '../components/projects/project-form-dialog';
 
-interface ProjectsPageProps {
-  user: UserDto;
-}
-
-export function ProjectsPage({ user }: ProjectsPageProps) {
+export function ProjectsPage() {
   const [projects, setProjects] = useState<OwnerProjectDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -113,7 +109,7 @@ export function ProjectsPage({ user }: ProjectsPageProps) {
       <div className="min-w-0">
         <h1 className="text-xl font-semibold tracking-tight">项目管理</h1>
         <p className="mt-1 text-xs text-muted-foreground">
-          {user.username} 的项目工作台 · 共 {formatNumber(projects.length)} 个项目
+          全部项目工作台 · 共 {formatNumber(projects.length)} 个项目
         </p>
       </div>
 

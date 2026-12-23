@@ -194,6 +194,7 @@ export class Store {
         message TEXT NOT NULL DEFAULT '',
         error TEXT NOT NULL DEFAULT '',
         revision INTEGER NOT NULL DEFAULT 0,
+        policy_sync TEXT NOT NULL DEFAULT '',
         started_at TEXT NOT NULL DEFAULT '',
         paused_at TEXT NOT NULL DEFAULT '',
         completed_at TEXT NOT NULL DEFAULT '',
@@ -286,6 +287,9 @@ export class Store {
     }
     if (!sessionColumns.has('kind')) {
       this.db.exec("ALTER TABLE project_sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'");
+    }
+    if (!this.db.prepare("SELECT 1 FROM pragma_table_info('version_workflows') WHERE name = 'policy_sync'").get()) {
+      this.db.exec("ALTER TABLE version_workflows ADD COLUMN policy_sync TEXT NOT NULL DEFAULT ''");
     }
 
     this.migrateProductVersions();
@@ -565,22 +569,22 @@ export class Store {
         values.push(value as string | number | null);
       }
     }
-    if (sets.length === 0) return this.findProjectByUser(id, userId);
+    if (sets.length === 0) return this.findProject(id);
     sets.push('updated_at = ?');
     values.push(new Date().toISOString());
-    values.push(id, userId);
+    values.push(id);
     const result = this.db
-      .prepare(`UPDATE portal_projects SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`)
+      .prepare(`UPDATE portal_projects SET ${sets.join(', ')} WHERE id = ?`)
       .run(...values);
     if (Number(result.changes) === 0) return undefined;
     return this.findProject(id);
   }
 
-  /** Remove a project and every related row owned by the user. */
+  /** Remove a project and every related row. */
   deleteProject(id: string, userId: number): boolean {
     let removed = false;
     this.transaction(() => {
-      const exists = this.findProjectByUser(id, userId);
+      const exists = this.findProject(id);
       if (!exists) return;
       this.db.prepare('DELETE FROM session_messages WHERE session_id IN (SELECT id FROM project_sessions WHERE project_id = ?)').run(id);
       this.db.prepare('DELETE FROM project_sessions WHERE project_id = ?').run(id);
@@ -590,20 +594,25 @@ export class Store {
       this.db.prepare('DELETE FROM patch_links WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM connector_jobs WHERE project_id = ?').run(id);
       const result = this.db
-        .prepare('DELETE FROM portal_projects WHERE id = ? AND user_id = ?')
-        .run(id, userId);
+        .prepare('DELETE FROM portal_projects WHERE id = ?')
+        .run(id);
       removed = Number(result.changes) > 0;
     });
     return removed;
   }
 
-  listVersionNumbers(userId: number): Map<string, string[]> {
+  listVersionNumbers(userId?: number): Map<string, string[]> {
     const numbers = new Map<string, string[]>();
-    const rows = this.db.prepare(`
-      SELECT v.project_id AS projectId, v.number
-      FROM product_versions v JOIN portal_projects p ON p.id=v.project_id
-      WHERE p.user_id=? ORDER BY v.id=v.project_id, v.rowid DESC
-    `).all(userId) as Array<{projectId: string; number: string}>;
+    const rows = (userId === undefined
+      ? this.db.prepare(`
+          SELECT v.project_id AS projectId, v.number
+          FROM product_versions v ORDER BY v.id=v.project_id, v.rowid DESC
+        `).all()
+      : this.db.prepare(`
+          SELECT v.project_id AS projectId, v.number
+          FROM product_versions v JOIN portal_projects p ON p.id=v.project_id
+          WHERE p.user_id=? ORDER BY v.id=v.project_id, v.rowid DESC
+        `).all(userId)) as Array<{projectId: string; number: string}>;
     for (const { projectId, number } of rows) {
       if (!numbers.has(projectId)) numbers.set(projectId, []);
       numbers.get(projectId)!.push(number);
@@ -846,6 +855,14 @@ export class Store {
   }
 
   private workflowDto(row: VersionWorkflowRow): VersionWorkflowRunDto {
+    let policySync: VersionWorkflowRunDto['policySync'];
+    if (row.policy_sync) {
+      try {
+        policySync = JSON.parse(row.policy_sync) as VersionWorkflowRunDto['policySync'];
+      } catch {
+        policySync = undefined;
+      }
+    }
     return {
       projectId: row.project_id,
       versionId: row.version_id,
@@ -855,6 +872,7 @@ export class Store {
       message: row.message,
       error: row.error,
       revision: Number(row.revision),
+      ...(policySync ? { policySync } : {}),
       ...(row.started_at ? { startedAt: row.started_at } : {}),
       ...(row.paused_at ? { pausedAt: row.paused_at } : {}),
       ...(row.completed_at ? { completedAt: row.completed_at } : {}),
@@ -868,8 +886,10 @@ export class Store {
     userId: number;
     at: string;
     message: string;
+    policySync?: VersionWorkflowRunDto['policySync'];
   }): { started: boolean; workflow: VersionWorkflowRunDto } {
     let started = false;
+    const policySyncJson = input.policySync ? JSON.stringify(input.policySync) : '';
     this.transaction(() => {
       const existing = this.getWorkflowRow(input.projectId, input.versionId);
       if (existing && (existing.status === 'running' || existing.status === 'paused')) {
@@ -879,14 +899,23 @@ export class Store {
       this.db.prepare(`
         INSERT INTO version_workflows
           (project_id, version_id, user_id, session_id, status, message, error, revision,
-           started_at, paused_at, completed_at, updated_at)
-        VALUES (?, ?, ?, '', 'running', ?, '', ?, ?, '', '', ?)
+           policy_sync, started_at, paused_at, completed_at, updated_at)
+        VALUES (?, ?, ?, '', 'running', ?, '', ?, ?, ?, '', '', ?)
         ON CONFLICT(project_id, version_id) DO UPDATE SET
           user_id=excluded.user_id, session_id='', status='running',
           message=excluded.message, error='', revision=excluded.revision,
+          policy_sync=excluded.policy_sync,
           started_at=excluded.started_at, paused_at='', completed_at='', updated_at=excluded.updated_at
-      `).run(input.projectId, input.versionId, input.userId, input.message, revision,
-        input.at, input.at);
+      `).run(
+        input.projectId,
+        input.versionId,
+        input.userId,
+        input.message,
+        revision,
+        policySyncJson,
+        input.at,
+        input.at,
+      );
       started = true;
     });
     return { started, workflow: this.getWorkflow(input.projectId, input.versionId) };
@@ -929,8 +958,8 @@ export class Store {
   ): VersionWorkflowRunDto | undefined {
     const result = this.db.prepare(`
       UPDATE version_workflows
-      SET status=?, message=?, error=?, completed_at=?, updated_at=?, revision=revision+1
-      WHERE project_id=? AND version_id=? AND status='running'
+      SET status=?, message=?, error=?, paused_at='', completed_at=?, updated_at=?, revision=revision+1
+      WHERE project_id=? AND version_id=? AND status IN ('running', 'paused')
     `).run(status, message, error, at, at, projectId, versionId);
     return Number(result.changes) > 0 ? this.getWorkflow(projectId, versionId) : undefined;
   }

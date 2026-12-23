@@ -50,7 +50,87 @@ window.__ModuleLoader__.load({
       }, { slots: { views: ChatView } });
     }
 
+    function parseFileResource(address) {
+      const prefix = 'dsh-resource://file/';
+      if (typeof address !== 'string' || !address.startsWith(prefix)) return null;
+      try {
+        const end = address.search(/[?#]/);
+        const parts = address.slice(prefix.length, end === -1 ? undefined : end).split('/');
+        if (parts[0] !== 'session' || !parts[1] || parts.length < 3) return null;
+        return {
+          sessionId: decodeURIComponent(parts[1]),
+          path: parts.slice(2).map(decodeURIComponent).join('/'),
+        };
+      } catch {
+        return null;
+      }
+    }
+
+    function fileResourceMime(path) {
+      const name = String(path).toLowerCase();
+      const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : '';
+      return ({
+        html: 'text/html;charset=utf-8', htm: 'text/html;charset=utf-8',
+        css: 'text/css;charset=utf-8', js: 'text/javascript;charset=utf-8',
+        mjs: 'text/javascript;charset=utf-8', json: 'application/json;charset=utf-8',
+        xml: 'application/xml;charset=utf-8', svg: 'image/svg+xml',
+        png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+        webp: 'image/webp', bmp: 'image/bmp', ico: 'image/x-icon', pdf: 'application/pdf',
+        md: 'text/markdown;charset=utf-8', csv: 'text/csv;charset=utf-8',
+      })[ext] || 'text/plain;charset=utf-8';
+    }
+
+    function openFileFallback(remote, address) {
+      const file = parseFileResource(address);
+      if (!file || !remote?.workspaceFiles) return false;
+      const tab = window.open('', '_blank');
+      if (!tab) return false;
+      try { tab.opener = null; } catch {}
+      remote.workspaceFiles.readBytes(file.sessionId, file.path, {}).then(result => {
+        if (!result?.ok) throw new Error(result?.error?.message || '无法读取文件');
+        const blob = new Blob([result.value.data], { type: fileResourceMime(file.path) });
+        const url = URL.createObjectURL(blob);
+        tab.location.href = url;
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }).catch(error => {
+        try {
+          tab.document.title = '文件打开失败';
+          tab.document.body.textContent = error instanceof Error ? error.message : String(error);
+        } catch {}
+      });
+      return true;
+    }
+
+    function installSidebarFileFallback(ctx) {
+      const sidebarRight = ctx.sidebarRight;
+      const remote = ctx.remote;
+      if (!sidebarRight || typeof sidebarRight.openResource !== 'function' || !remote?.workspaceFiles) return;
+      const target = Object.prototype.hasOwnProperty.call(sidebarRight, 'openResource')
+        ? sidebarRight
+        : Object.getPrototypeOf(sidebarRight);
+      const original = target.openResource;
+      const wrapped = function (address, options) {
+        try {
+          return original.call(this, address, options);
+        } catch (error) {
+          if (error && typeof error.message === 'string' &&
+              /no session surface is mounted/i.test(error.message) &&
+              openFileFallback(remote, address)) return;
+          throw error;
+        }
+      };
+      try {
+        target.openResource = wrapped;
+      } catch {
+        return;
+      }
+      ctx.effect?.(() => () => {
+        if (target.openResource === wrapped) target.openResource = original;
+      }, 'vulnsight: file links open in a new tab');
+    }
+
     function apply(ctx) {
+      installSidebarFileFallback(ctx);
       // The iframe owns portal authentication on the dedicated DSH profile.
       function sessionBridge(frame, origin, request, signal) {
         return sessionId => new Promise((resolve, reject) => {
@@ -398,7 +478,13 @@ window.__ModuleLoader__.load({
         }, Icon));
       }
     }
-    return { inject: ['slots', 'theme', 'layout', 'uiWorkspace', 'workspaces', 'sessions', 'conversation'], apply };
+    return {
+      inject: [
+        'slots', 'theme', 'layout', 'uiWorkspace', 'workspaces', 'sessions', 'conversation',
+        'sidebarRight', 'remote', 'remote.workspaceFiles',
+      ],
+      apply,
+    };
   },
   meta: () => ({}),
 });

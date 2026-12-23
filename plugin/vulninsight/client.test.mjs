@@ -18,7 +18,7 @@ test('DSH keeps same-name projects separate and preserves unrelated workspaces',
     INSERT INTO portal_users VALUES (1, 1), (2, 0);
     CREATE TABLE portal_projects (id TEXT, user_id INTEGER, name TEXT, created_at INTEGER);
   `);
-  const [first, second] = [1, 1, 2].map((owner, index) => {
+  const [first, second, third] = [1, 1, 2].map((owner, index) => {
     const id = randomUUID();
     mkdirSync(join(root, id));
     db.prepare("INSERT INTO portal_projects VALUES (?, ?, '同名', ?)").run(id, owner, index);
@@ -36,17 +36,21 @@ test('DSH keeps same-name projects separate and preserves unrelated workspaces',
   }, root);
   const mappings = await sync();
   await sync();
-  assert.deepEqual([...entries.values()].map(w => w.path), [root, join(root, first), join(root, second)]);
+  assert.deepEqual([...entries.values()].map(w => w.path), [
+    root, join(root, first), join(root, second), join(root, third),
+  ]);
   assert.deepEqual(mappings.map(({ projectId, workspaceId, userId }) =>
     [projectId, entries.get(workspaceId)?.path, userId]), [
     [first, join(root, first), 1],
     [second, join(root, second), 1],
+    [third, join(root, third), 2],
   ]);
   const remaining = [...entries.values()][2];
+  const thirdEntry = [...entries.values()][3];
   db.prepare('DELETE FROM portal_projects WHERE id = ?').run(first);
   db.prepare("UPDATE portal_projects SET name = '改名' WHERE id = ?").run(second);
   await sync();
-  assert.deepEqual([...entries.keys()], ['default', remaining.id]);
+  assert.deepEqual([...entries.keys()].sort(), ['default', remaining.id, thirdEntry.id].sort());
   assert.equal(remaining.title, '改名');
 });
 
@@ -107,6 +111,59 @@ test('DSH sidebar entries open the matching project panels without forwarding ho
     assert.equal(embedded.variant, 'embedded');
     assert.equal(embedded.hero, false);
   }
+});
+
+test('AI chat file links open in a new tab when the right sidebar surface is unavailable', async () => {
+  const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8')
+    .replace('function apply(ctx) {', 'function apply(ctx) { return { installSidebarFileFallback };');
+  let helpers;
+  const opened = [];
+  const blobs = [];
+  const revoked = [];
+  const tab = { opener: 'source', location: { href: '' }, document: { title: '', body: { textContent: '' } } };
+  class FakeBlob {
+    constructor(parts, options) { this.parts = parts; this.type = options?.type; }
+  }
+  runInNewContext(source, {
+    window: {
+      __ModuleLoader__: { load(module) { helpers = module.factory(() => ({})).apply({}); } },
+      open: (url, target) => { opened.push([url, target]); return tab; },
+      setTimeout: fn => { fn(); return 1; },
+    },
+    URL: {
+      createObjectURL: blob => { blobs.push(blob); return 'blob:report'; },
+      revokeObjectURL: url => revoked.push(url),
+    },
+    Blob: FakeBlob,
+  });
+  let bytesArgs;
+  const remote = {
+    workspaceFiles: {
+      readBytes: async (sessionId, path, options) => {
+        bytesArgs = [sessionId, path, options];
+        return { ok: true, value: { data: new Uint8Array([60, 104, 49, 62, 104, 105, 60, 47, 104, 49, 62]) } };
+      },
+    },
+  };
+  class FakeSidebar {
+    openResource() { throw new Error('sidebarRight: no session surface is mounted'); }
+  }
+  const sidebarRight = new FakeSidebar();
+  helpers.installSidebarFileFallback({ sidebarRight, remote });
+  assert.doesNotThrow(() => sidebarRight.openResource(
+    'dsh-resource://file/session/s%201/workspace/%E6%8A%A5%E5%91%8A.html'));
+  assert.deepEqual(opened, [['', '_blank']]);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(bytesArgs[0], 's 1');
+  assert.equal(bytesArgs[1], 'workspace/报告.html');
+  assert.equal(typeof bytesArgs[2], 'object');
+  assert.equal(blobs[0].type, 'text/html;charset=utf-8');
+  assert.deepEqual([...blobs[0].parts[0]], [60, 104, 49, 62, 104, 105, 60, 47, 104, 49, 62]);
+  assert.equal(tab.location.href, 'blob:report');
+  assert.equal(tab.opener, null);
+  assert.deepEqual(revoked, ['blob:report']);
+  assert.throws(() => sidebarRight.openResource('https://example.com/demo'),
+    /sidebarRight: no session surface is mounted/);
 });
 
 test('DSH recreates missing version goals and only controls the matching goal', () => {

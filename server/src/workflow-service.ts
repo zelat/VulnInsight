@@ -1,7 +1,16 @@
 import { buildChatPrompt, type AiService } from './ai.js';
 import { Store } from './db.js';
+import {
+  syncProjectSshCredentials,
+  writePolicySyncAudit,
+} from './nessus-policy.js';
 import { buildProjectContext } from './project-context.js';
-import type { ProjectRow, ProductVersionDto, VersionWorkflowRunDto } from './types.js';
+import type {
+  PolicyCredentialSyncRecord,
+  ProjectRow,
+  ProductVersionDto,
+  VersionWorkflowRunDto,
+} from './types.js';
 import { ensureProjectWorkspace, syncScanRecords } from './workspace.js';
 
 export class WorkflowError extends Error {
@@ -22,9 +31,11 @@ export interface WorkflowStartResult {
 
 const WORKFLOW_SYSTEM_PROMPT = [
   '你是 VulnInsight 的漏洞处理流程执行助手，请使用简体中文持续汇报进度。',
-  '仅依据当前版本已有报告和补丁记录开展修复管理，不发起扫描、远程操作或安装。',
+  '请读取并调用 vuln-patch-mg skill（workspace.patchSkillDir/SKILL.md），严格针对当前项目版本执行漏洞处理流程。',
   '所有操作限定在项目工作区与当前版本目录内，保护账号凭据；遇到需要人工确认、权限不足或无法继续的情况时明确说明原因。',
 ].join('\n');
+
+export type PolicyCredentialSync = (project: ProjectRow) => Promise<PolicyCredentialSyncRecord>;
 
 interface WorkflowDeps {
   store: Store;
@@ -32,6 +43,7 @@ interface WorkflowDeps {
   ai: AiService;
   nativeChat?: boolean;
   now?: () => Date;
+  syncPolicyCredentials?: PolicyCredentialSync;
 }
 
 export class WorkflowService {
@@ -39,12 +51,14 @@ export class WorkflowService {
   private readonly workspaceRoot: string;
   private readonly ai: AiService;
   private readonly now: () => Date;
+  private readonly syncPolicyCredentials: PolicyCredentialSync;
 
   constructor(private readonly deps: WorkflowDeps) {
     this.store = deps.store;
     this.workspaceRoot = deps.workspaceRoot;
     this.ai = deps.ai;
     this.now = deps.now ?? (() => new Date());
+    this.syncPolicyCredentials = deps.syncPolicyCredentials ?? (project => syncProjectSshCredentials(project));
   }
 
   private iso(): string {
@@ -71,8 +85,36 @@ export class WorkflowService {
     const rawContext = buildProjectContext(this.store, this.workspaceRoot, project, version.id, startedAt);
     ensureProjectWorkspace(this.workspaceRoot, project.id);
     const instruction =
-      `针对当前版本「${version.number}」执行补丁管理流程：` +
-      '整理已有报告、核对补丁关联、记录修复进度和已有验证结果，列出待确认事项和交付清单。';
+      `请使用 vuln-patch-mg skill，针对当前版本「${version.number}」执行完整的漏洞处理流程：` +
+      '漏洞扫描、漏洞分析报告、补丁制作、补丁覆盖与阻塞报告、补丁安装、漏洞复扫与交付验证；' +
+      '补丁制作完成后必须产出标准 Markdown 格式的补丁覆盖与阻塞报告并等待用户在确认弹窗中选择接收或退回，' +
+      '严格按照 SKILL.md 与 workflow.mjs 返回的 next 推进，并持续同步当前操作、漏洞信息、处理进度和产出文件。';
+    return `/goal [VulnInsight ${project.id}/${version.id}] ` + buildChatPrompt(
+      rawContext,
+      instruction,
+      WORKFLOW_SYSTEM_PROMPT,
+      '项目资料',
+      '漏洞处理流程任务',
+    );
+  }
+
+  reviewPrompt(
+    project: ProjectRow,
+    version: ProductVersionDto,
+    action: 'accept' | 'rework',
+    feedback = '',
+    patchName = '',
+    at = this.now(),
+  ): string {
+    const rawContext = buildProjectContext(this.store, this.workspaceRoot, project, version.id, at);
+    ensureProjectWorkspace(this.workspaceRoot, project.id);
+    const instruction = action === 'accept'
+      ? `用户已确认接收当前补丁「${patchName || '当前补丁'}」及补丁覆盖与阻塞报告，流程已推进至 next=install。` +
+        '请使用 vuln-patch-mg skill 从漏洞修复阶段继续执行后续流程（安装补丁、漏洞复扫、恢复重装复扫与发布准备），' +
+        '不要重新制包或跳过前置校验。'
+      : `用户指出当前补丁存在以下不足并补充了缺失内容：\n${feedback.trim()}\n` +
+        '流程已回退至补丁制作阶段（next=package）。请使用 vuln-patch-mg skill 重新读取 .vuln-patch-mg.json 中的 ' +
+        'patchReview.feedback，重新制作补丁、更新补丁覆盖与阻塞报告，执行 package 后等待用户确认，不得提前安装。';
     return `/goal [VulnInsight ${project.id}/${version.id}] ` + buildChatPrompt(
       rawContext,
       instruction,
@@ -95,13 +137,49 @@ export class WorkflowService {
     const startedAt = this.now();
     const iso = startedAt.toISOString();
     syncScanRecords(this.store, this.workspaceRoot, project, startedAt, version.id);
+
+    let policySync: PolicyCredentialSyncRecord;
+    try {
+      policySync = await this.syncPolicyCredentials(project);
+    } catch (error) {
+      const policyId = Number(process.env.NESSUS_POLICY_ID) || 4;
+      const failedRecord: PolicyCredentialSyncRecord = {
+        status: 'failed',
+        policyId,
+        verified: false,
+        syncedAt: iso,
+        message: error instanceof Error ? error.message : String(error),
+      };
+      try {
+        writePolicySyncAudit(this.workspaceRoot, project.id, version.id, failedRecord);
+      } catch {
+        // The primary sync failure is already surfaced in the response below.
+      }
+      throw new WorkflowError(
+        `同步测试环境 SSH 凭据到 Nessus 策略 ${policyId} 失败：${failedRecord.message}`,
+        502,
+        { policySync: failedRecord },
+      );
+    }
+
+    try {
+      writePolicySyncAudit(this.workspaceRoot, project.id, version.id, policySync);
+    } catch (error) {
+      throw new WorkflowError(
+        `写入 Nessus 策略凭据同步审计记录失败：${error instanceof Error ? error.message : String(error)}`,
+        500,
+        { policySync },
+      );
+    }
+
     const prompt = this.prompt(project, version, startedAt);
     const claim = this.store.startWorkflow({
       projectId: project.id,
       versionId: version.id,
       userId,
       at: iso,
-      message: '等待在 AI 协作原生对话框中执行漏洞处理流程…',
+      message: `${policySync.message}；等待在 AI 协作原生对话框中执行漏洞处理流程…`,
+      policySync,
     });
     if (!claim.started) {
       throw new WorkflowError(
@@ -137,6 +215,39 @@ export class WorkflowService {
     const updated = this.store.resumeWorkflow(projectId, versionId, resumedAt, '正在恢复漏洞处理流程…');
     if (!updated) throw new WorkflowError('流程状态已变更，无法继续', 409);
     return updated;
+  }
+
+  syncProgress(
+    projectId: string,
+    versionId: string,
+    flowMessage: string | undefined,
+    released: boolean,
+  ): VersionWorkflowRunDto {
+    const current = this.store.getWorkflow(projectId, versionId);
+    if (current.status !== 'running') return current;
+    const at = this.iso();
+    if (released) {
+      return this.store.finishWorkflow(
+        projectId,
+        versionId,
+        'completed',
+        '漏洞处理流程已完成并发布',
+        '',
+        at,
+      ) ?? current;
+    }
+    const message = flowMessage?.trim();
+    if (!message || message === current.message) return current;
+    return this.store.setWorkflowMessage(projectId, versionId, message, at) ?? current;
+  }
+
+  complete(
+    projectId: string,
+    versionId: string,
+    message = '漏洞处理流程已完成并发布',
+    at = this.iso(),
+  ): VersionWorkflowRunDto | undefined {
+    return this.store.finishWorkflow(projectId, versionId, 'completed', message, '', at);
   }
 
   markInterrupted(): number {

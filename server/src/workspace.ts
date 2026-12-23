@@ -69,6 +69,12 @@ export function isScanReportFile(fileName: string): boolean {
   return SCAN_EXTENSIONS.has(extname(fileName).toLowerCase());
 }
 
+export function isPatchCoverageReportFile(fileName: string): boolean {
+  const ext = extname(fileName).toLowerCase();
+  return (ext === '.md' || ext === '.markdown') &&
+    /(补丁覆盖.*阻塞|patch[-_ ]?coverage)/i.test(fileName);
+}
+
 export function listArtifacts(root: string, projectId: string, versionId = projectId): { reports: ArtifactFileDto[]; patches: ArtifactFileDto[] } {
   const collect = (kind: ArtifactKind): ArtifactFileDto[] => {
     const dir = join(versionDir(root, projectId, versionId), kind === 'report' ? 'reports' : 'patches');
@@ -260,11 +266,15 @@ function parseJsonReport(text: string, fileName: string): ParsedScanReport {
   result.target = Array.isArray(target) ? target.join(', ').slice(0, 200) : String(target ?? '').slice(0, 200);
   result.scanPolicy = String(pick('scanPolicy', 'scan_policy', 'policy', 'profile') ?? '').slice(0, 200);
   result.startedAt = String(pick('startedAt', 'startTime', 'start_time', 'started_at', 'started') ?? '').slice(0, 64);
+  if (!result.startedAt) {
+    result.startedAt = String(pick('day', 'scanDate', 'scan_date', 'reportDate') ?? '').slice(0, 64);
+  }
   result.finishedAt = String(pick('finishedAt', 'endTime', 'end_time', 'finished_at', 'finished') ?? '').slice(0, 64);
   result.duration = String(pick('duration', 'elapsed') ?? '').slice(0, 64);
   const hosts = pick('hostCount', 'host_count', 'hosts');
   if (typeof hosts === 'number') result.hostCount = hosts;
   else if (Array.isArray(hosts)) result.hostCount = hosts.length;
+  else if (typeof hosts === 'string' && /^\d+$/.test(hosts.trim())) result.hostCount = Number(hosts);
 
   const listKeys = ['vulnerabilities', 'findings', 'issues', 'results', 'items', 'vulns'];
   let list: unknown[] | null = null;
@@ -488,6 +498,14 @@ export function parseReportFile(fileName: string, data: Buffer): ParsedScanRepor
   return parseTextReport(data.toString('utf8'), fileName, format);
 }
 
+function scanDateFromFileName(fileName: string): string | undefined {
+  const stem = basename(fileName, extname(fileName));
+  const match = /(?:^|[-_\s])(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:$|[-_\s])/.exec(stem);
+  if (!match) return undefined;
+  const date = `${match[1]}-${match[2]!.padStart(2, '0')}-${match[3]!.padStart(2, '0')}`;
+  return Number.isFinite(Date.parse(date)) && new Date(date).toISOString().startsWith(date) ? date : undefined;
+}
+
 export function scanRowToDto(row: ScanRecordRow): ScanRecordDto {
   const severity: SeverityCounts = {
     critical: Number(row.severity_critical) || 0,
@@ -501,7 +519,7 @@ export function scanRowToDto(row: ScanRecordRow): ScanRecordDto {
     projectId: row.project_id,
     fileName: row.file_name,
     versionId: row.version_id,
-    scanDate: row.scan_date || (row.scan_policy === 'Nessus · policy_id=4'
+    scanDate: row.scan_date || scanDateFromFileName(row.file_name) || (row.scan_policy === 'Nessus · policy_id=4'
       ? row.file_name.match(/-(\d{4}-\d{2}-\d{2})-\d+\.html$/)?.[1] : undefined),
     scanTool: row.scan_tool || (row.scan_policy === 'Nessus · policy_id=4' ? 'Nessus' : undefined),
     format: row.format,
@@ -532,7 +550,7 @@ export function syncScanRecords(
   const files = readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => entry.name)
-    .filter((name) => isScanReportFile(name));
+    .filter((name) => isScanReportFile(name) && !isPatchCoverageReportFile(name));
 
   const existing = store.listScans(project.id, versionId);
   const fileSet = new Set(files);

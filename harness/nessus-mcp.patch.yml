@@ -4,3 +4,4 @@
       nessus-mcp:
         transport: streamable-http
         url: !!js process.env.NESSUS_MCP_URL
+        toolCallTimeoutMs: 180000

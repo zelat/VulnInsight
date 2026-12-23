@@ -32,6 +32,11 @@ services:
       DSH_MODEL: "${DSH_MODEL:-deepseek-v4-flash}"
       NESSUS_MCP_URL: http://nessus-mcp:8791/mcp
       NESSUS_MCP_AUTO_REGISTER: "${NESSUS_MCP_AUTO_REGISTER:-false}"
+      NESSUS_URL: "${NESSUS_URL:-}"
+      NESSUS_ACCESS_KEY: "${NESSUS_ACCESS_KEY:-}"
+      NESSUS_SECRET_KEY: "${NESSUS_SECRET_KEY:-}"
+      NESSUS_ALLOW_SELF_SIGNED: "${NESSUS_ALLOW_SELF_SIGNED:-}"
+      NESSUS_POLICY_ID: "${NESSUS_POLICY_ID:-4}"
       DSH_HOME: /app/server/data/dsh-sdk
       TZ: "${TZ:-Asia/Shanghai}"
     ports:

@@ -4,7 +4,7 @@ import { isIP } from 'node:net';
 import { basename, join, resolve } from 'node:path';
 import { render } from './report.mjs';
 
-const [dir, action, arg, digest] = process.argv.slice(2);
+const [dir, action, arg, digest, reportArg] = process.argv.slice(2);
 if (!dir || !action) throw Error('需要当前版本目录和操作');
 const root = resolve(dir);
 const file = join(root, '.vuln-patch-mg.json');
@@ -19,6 +19,11 @@ const phases = { baseline: '初扫', first: '首次复扫', second: '恢复重�
 const rawDirName = '.vuln-patch-mg-raw';
 const now = () => new Date().toISOString();
 const day = time => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date(time));
+function previousDay(value) {
+  const date = new Date(value + 'T00:00:00Z');
+  date.setUTCDate(date.getUTCDate() - 1);
+  return date.toISOString().slice(0, 10);
+}
 
 function check(valid, reason) {
   if (!valid) throw Error(reason);
@@ -33,6 +38,28 @@ async function verifyPackage(name, expected) {
   check(hash.digest('hex') === expected, '补丁校验失败');
 }
 
+function verifyCoverageReport(name) {
+  check(name && basename(name) === name && /\.(md|markdown)$/i.test(name), '请指定 Markdown 格式的补丁覆盖与阻塞报告文件名');
+  check(/(补丁覆盖与阻塞报告|patch[-_ ]?coverage)/i.test(name), '报告文件名需包含“补丁覆盖与阻塞报告”');
+  const reportPath = join(root, 'reports', name);
+  check(lstatSync(reportPath, { throwIfNoEntry: false })?.isFile(), '补丁覆盖与阻塞报告文件不存在');
+  const data = readFileSync(reportPath);
+  const text = data.toString('utf8').trim();
+  check(text.length > 0, '补丁覆盖与阻塞报告内容为空');
+  check(/^#\s+\S/m.test(text), '补丁覆盖与阻塞报告需使用标准 Markdown 一级标题');
+  check(/^#{2,6}\s*[^\n]*(覆盖范围|补丁覆盖)/m.test(text), '补丁覆盖与阻塞报告缺少“补丁覆盖范围”章节');
+  check(/^#{2,6}\s*[^\n]*阻塞/m.test(text), '补丁覆盖与阻塞报告缺少“阻塞点说明”章节');
+  check(/^#{2,6}\s*[^\n]*风险/m.test(text), '补丁覆盖与阻塞报告缺少“风险评估”章节');
+  return { name, hash: createHash('sha256').update(data).digest('hex'), at: now() };
+}
+
+function requireCoverageReport() {
+  check(state.patch?.name && state.patch?.hash, '缺少当前补丁记录');
+  check(state.coverageReport?.name && /^[a-f0-9]{64}$/.test(state.coverageReport.hash ?? ''), '缺少有效的补丁覆盖与阻塞报告记录');
+  const report = verifyCoverageReport(state.coverageReport.name);
+  check(report.hash === state.coverageReport.hash, '补丁覆盖与阻塞报告已变更，请重新生成并执行 package');
+}
+
 function recordReport() {
   const rawBytes = readFileSync(arg);
   const { policy, result, credentialEvidence } = JSON.parse(rawBytes.toString('utf8'));
@@ -41,10 +68,17 @@ function recordReport() {
   check(result.simulated === false && (result.policy_id == null || Number(result.policy_id) === 4) && result.status === 'completed' && result.target === state.target, '需要对应目标的已完成真实扫描');
   const started = Date.parse(result.start_time);
   const ended = Date.parse(result.end_time);
-  check(started >= Math.floor(Date.parse(state.since) / 1000) * 1000 && ended >= started && ended <= Date.now(), '扫描时间与当前步骤不符');
-  const cutoff = day(started);
-  check(policy.policy_id === 4 && policy.verified === true && policy.published_through === cutoff &&
-    policy.modified_through === cutoff, '未核实策略 4 的两个当日截止日期');
+  const scanDay = day(started);
+  const cutoff = previousDay(scanDay);
+  const hasPublished = policy?.published_through != null;
+  const hasModified = policy?.modified_through != null;
+  const publishedOk = policy?.published_through === cutoff;
+  const modifiedOk = policy?.modified_through === cutoff;
+  check(policy?.policy_id === 4 && policy?.verified === true &&
+    (hasPublished || hasModified) &&
+    (!hasPublished || publishedOk) &&
+    (!hasModified || modifiedOk) &&
+    (publishedOk || modifiedOk), '未核实策略 4 的前一日截止日期');
   const findings = result.vulnerabilities;
   check(Array.isArray(findings), '缺少漏洞明细');
   const host = result.hosts?.[0];
@@ -66,7 +100,7 @@ function recordReport() {
     renameSync(staging, rawPath);
   }
   const { html, blocking } = render(meta, findings);
-  const name = 'Nessus-' + phases[action] + '-' + cutoff + '-' + scanId + '.html';
+  const name = 'Nessus-' + phases[action] + '-' + scanDay + '-' + scanId + '.html';
   const path = join(root, 'reports', name);
   if (existsSync(path)) {
     check(lstatSync(path).isFile() && readFileSync(path, 'utf8') === html, '已有同名报告且内容不同');
@@ -102,6 +136,20 @@ async function advance() {
     delete state.scanId;
     return state.next;
   }
+  if (action === 'accept' || action === 'rework') {
+    check(state.next === 'coverage', '当前步骤不在补丁确认环节，请查看 status');
+    check(state.patchReview?.status === 'pending', '当前没有待确认的补丁');
+    requireCoverageReport();
+    if (action === 'accept') {
+      state.patchReview = { status: 'accepted', patch: state.patch.name, feedback: '', at: now() };
+      return 'install';
+    }
+    check(arg?.trim(), '请填写当前补丁存在的不足与缺失内容');
+    state.patchReview = { status: 'rework', patch: state.patch.name, feedback: arg.trim(), at: now() };
+    delete state.patch;
+    delete state.coverageReport;
+    return 'package';
+  }
   check(state.next === action, '步骤不符，请查看 status');
   if (Object.hasOwn(phases, action)) return recordReport();
   if (action === 'report') {
@@ -120,15 +168,22 @@ async function advance() {
   }
   if (action === 'package') {
     await verifyPackage(arg, digest);
+    check(reportArg, '补丁制作完成必须同时提交补丁覆盖与阻塞报告');
+    const coverageReport = verifyCoverageReport(reportArg);
     state.patch = { name: arg, hash: digest };
+    state.coverageReport = coverageReport;
+    state.patchReview = { status: 'pending', patch: arg, feedback: '', at: coverageReport.at };
     delete state.reports.first;
     delete state.reports.second;
     delete state.restoration;
     delete state.reinstalled;
     delete state.installed;
-    return 'install';
+    return 'coverage';
   }
   if (action === 'install' || action === 'reinstall') {
+    check(state.patchReview?.status === 'accepted' && state.patchReview.patch === state.patch?.name,
+      '补丁尚未确认接收，请先在补丁制作完成确认弹窗中确认或退回补丁制作');
+    requireCoverageReport();
     check(arg === state.patch.hash, '目标安装包的 SHA-256 与制包记录不符');
     await verifyPackage(state.patch.name, arg);
     state[action === 'install' ? 'installed' : 'reinstalled'] = { at: now(), hash: arg };
@@ -144,7 +199,6 @@ async function advance() {
 
 if (action !== 'status') {
   state.next = await advance();
-  if (action !== 'started') state.since = now();
   const temporary = file + '.' + randomUUID();
   writeFileSync(temporary, JSON.stringify(state, null, 2), { flag: 'wx', mode: 0o600 });
   renameSync(temporary, file);

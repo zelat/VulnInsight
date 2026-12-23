@@ -15,8 +15,10 @@ import type {
   ScanRecordDto,
   SessionMessageDto,
   UserDto,
+  VersionSummaryDto,
   VersionWorkflowRunDto,
   VersionWorkflowStartResult,
+  VersionWorkflowStatusSnapshot,
 } from './types';
 
 export const dshPortal = window.location.pathname.startsWith('/vulninsight/portal/');
@@ -107,10 +109,10 @@ export async function login(username: string, password: string, workbench = fals
   return data;
 }
 
-export async function register(username: string, password: string): Promise<AuthResponse> {
+export async function register(username: string, password: string, workbench = false): Promise<AuthResponse> {
   const data = await request<AuthResponse>('/api/auth/register', {
     method: 'POST',
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, workbench }),
   });
   setToken(data.token);
   return data;
@@ -164,15 +166,34 @@ export async function resumeVersionWorkflow(projectId: string, versionId: string
   });
 }
 
+export interface PatchReviewResult {
+  workflow: VersionWorkflowRunDto;
+  patchWorkflow?: ProjectDetailDto['patchWorkflow'];
+  summary?: VersionSummaryDto;
+  prompt: string;
+  action: 'accept' | 'rework';
+}
+
+export async function reviewPatchWorkflow(
+  projectId: string,
+  versionId: string,
+  action: 'accept' | 'rework',
+  feedback = '',
+): Promise<PatchReviewResult> {
+  return request<PatchReviewResult>('/api/user/projects/workflow/patch-review', {
+    method: 'POST',
+    body: JSON.stringify({ projectId, versionId, action, feedback }),
+  });
+}
+
 export async function fetchVersionWorkflowStatus(
   projectId: string,
   versionId: string,
-): Promise<VersionWorkflowRunDto> {
-  const data = await request<{ workflow: VersionWorkflowRunDto }>(
+): Promise<VersionWorkflowStatusSnapshot> {
+  return request<VersionWorkflowStatusSnapshot>(
     `/api/user/projects/workflow/status?projectId=${encodeURIComponent(projectId)}&versionId=${encodeURIComponent(versionId)}`,
     { cache: 'no-store' },
   );
-  return data.workflow;
 }
 
 export function fetchAiStatus(): Promise<AiStatus> {
@@ -324,11 +345,23 @@ export async function fetchSessionMessages(
   );
 }
 
-export async function fetchProjectSessions(projectId: string): Promise<ProjectSessionDto[]> {
+export async function fetchProjectSessions(projectId: string, versionId?: string): Promise<ProjectSessionDto[]> {
+  const query = new URLSearchParams({ id: projectId });
+  if (versionId) query.set('versionId', versionId);
   const data = await request<{ sessions: ProjectSessionDto[] }>(
-    `/api/user/projects/sessions?id=${encodeURIComponent(projectId)}`,
+    `/api/user/projects/sessions?${query.toString()}`,
   );
   return data.sessions;
+}
+
+export function artifactInlineUrl(
+  projectId: string,
+  versionId: string,
+  kind: 'report' | 'patch',
+  name: string,
+): string {
+  const query = new URLSearchParams({ id: projectId, versionId, kind, name, inline: '1' });
+  return apiBase + `/api/user/projects/artifacts/download?${query.toString()}`;
 }
 
 export async function fetchArtifactBlob(

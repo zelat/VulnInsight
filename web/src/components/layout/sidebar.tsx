@@ -83,17 +83,15 @@ export function Sidebar({
             </div>
           )}
           <div className="space-y-1">
-            {user.isAdmin && (
-              <a
-                href="#/admin"
-                onClick={onCloseMobile}
-                title="Dashboard"
-                className={navItemClass(adminActive)}
-              >
-                <LayoutDashboard className="h-4 w-4 shrink-0" />
-                {!collapsed && <span className="truncate">Dashboard</span>}
-              </a>
-            )}
+            <a
+              href="#/admin"
+              onClick={onCloseMobile}
+              title="Dashboard"
+              className={navItemClass(adminActive)}
+            >
+              <LayoutDashboard className="h-4 w-4 shrink-0" />
+              {!collapsed && <span className="truncate">Dashboard</span>}
+            </a>
             <a
               href="#/projects"
               onClick={onCloseMobile}

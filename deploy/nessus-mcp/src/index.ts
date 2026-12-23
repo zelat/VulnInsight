@@ -88,7 +88,7 @@ const createServer = () => {
           listPoliciesToolSchema,
           {
             name: 'refresh_patch_policy_dates',
-            description: 'Update existing publication and/or modification upper-bound cutoffs of policy 4 to include today in Shanghai, then verify by reading the policy back.',
+            description: 'Update existing publication and/or modification upper-bound cutoffs of policy 4 to include the previous day in Shanghai, then verify by reading the policy back.',
             inputSchema: { type: 'object', properties: {}, additionalProperties: false },
             annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
           },

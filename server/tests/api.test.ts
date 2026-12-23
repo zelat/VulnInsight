@@ -142,7 +142,7 @@ test('dashboard endpoint requires admin auth, honors range, and sanitizes payloa
   }
 });
 
-test('normal users are forbidden from admin endpoints', async () => {
+test('normal users can access dashboard and remind but not harness settings', async () => {
   const harness = await startHarness();
   try {
     const register = await fetch(`${harness.baseUrl}/api/auth/register`, {
@@ -157,7 +157,7 @@ test('normal users are forbidden from admin endpoints', async () => {
     const dashboard = await fetch(`${harness.baseUrl}/api/admin/projects/dashboard`, {
       headers: { Authorization: `Bearer ${body.token}` },
     });
-    assert.equal(dashboard.status, 403);
+    assert.equal(dashboard.status, 200);
     for (const method of ['GET', 'POST']) {
       const settings = await fetch(harness.baseUrl + '/api/admin/harness', {
         method, headers: { Authorization: 'Bearer ' + body.token },
@@ -169,7 +169,7 @@ test('normal users are forbidden from admin endpoints', async () => {
       method: 'POST',
       headers: { Authorization: `Bearer ${body.token}` },
     });
-    assert.equal(remind.status, 403);
+    assert.equal(remind.status, 404);
   } finally {
     await harness.close();
   }
@@ -369,9 +369,14 @@ test('workbench login rotates the demo password and logout revokes the browser s
     const member = { username: 'member', password: 'test-password', workbench: true };
     const registered = await submit(member, 'register');
     assert.equal(registered.status, 201);
-    const ordinary = await submit(member);
+    const ordinary = await submit({ username: 'member', password: 'test-password' });
     assert.equal(ordinary.status, 200);
-    assert.equal((await ordinary.json() as {workbenchPort?: number}).workbenchPort, undefined);
+    assert.equal(
+      (await ordinary.json() as { workbenchPort?: number }).workbenchPort,
+      Number(process.env.DSH_WEB_PORT || 3080),
+    );
+    assert.ok(ordinary.headers.getSetCookie().some(line =>
+      line.startsWith('vi_workbench=') && line.includes('HttpOnly')));
     const initial = await submit(admin);
     assert.equal(initial.status, 428);
     const changed = await submit({ ...admin, newPassword: 'temporary-test-1234' });
@@ -386,7 +391,10 @@ test('workbench login rotates the demo password and logout revokes the browser s
     assert.equal((await me()).status, 200);
     await fetch(harness.baseUrl + '/api/auth/logout', { method: 'POST', headers });
     assert.equal((await me()).status, 401);
-    assert.equal(harness.ctx.store.db.prepare('SELECT COUNT(*) AS n FROM portal_sessions WHERE workbench_hash IS NOT NULL').get()?.n, 0);
+    const adminId = harness.ctx.store.findUserByUsername('admin')!.id;
+    assert.equal(harness.ctx.store.db.prepare(
+      'SELECT COUNT(*) AS n FROM portal_sessions WHERE workbench_hash IS NOT NULL AND user_id = ?',
+    ).get(adminId)?.n, 0);
   } finally {
     await harness.close();
   }

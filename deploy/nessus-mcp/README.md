@@ -2,13 +2,15 @@
 
 镜像以 [Cyreslab-AI/nessus-mcp-server](https://github.com/Cyreslab-AI/nessus-mcp-server/tree/5b71a1cde23e4af88fd5d5465aa32b334be36f88) 原版源码为基础，保留全部原版工具：`list_scan_templates`、`start_scan`、`get_scan_status`、`get_scan_results`、`list_scans`、`get_vulnerability_details`、`search_vulnerabilities`，并新增用于修改本地 Nessus 策略文件（`.nessus`）的工具：`inspect_nessus_policy`、`modify_nessus_policy`、`validate_nessus_policy`，以及列出自定义策略的 `list_policies`。
 
-`start_scan` 除内置 `scan_type`（`basic-network-scan`、`web-app-scan`、`compliance-scan`）外，还支持通过 `policy_id` 或 `policy_name` 直接使用 Nessus 实例中的用户自定义策略（如 `ISA62443VA_04`）：先用 `list_policies` 查询策略 ID/名称，再调用 `start_scan(target, policy_name=...)`。`compliance-scan` 的内置模板匹配候选已包含 `compliance`（对应 "Policy Compliance Auditing" 模板）。
+`start_scan` 除内置 `scan_type`（`basic-network-scan`、`web-app-scan`、`compliance-scan`）外，还支持通过 `policy_id` 或 `policy_name` 直接使用 Nessus 实例中的用户自定义策略（如 `ISA62443VA_04`）：先用 `list_policies` 查询策略 ID/名称，再调用 `start_scan(target, policy_name=..., product_name=..., version=...)`。`compliance-scan` 的内置模板匹配候选已包含 `compliance`（对应 "Policy Compliance Auditing" 模板）。
+
+`start_scan` 必须同时传入 `product_name` 和 `version`，创建的 Nessus 扫描任务名称固定为两者直接拼接的 `product_name + version`，不会附加策略名、目标地址、时间戳或分隔符；任一参数缺失时拒绝创建任务。
 
 原版服务使用 stdio 传输，容器内通过 [supergateway](https://github.com/supercorp-ai/supergateway) 桥接为 Streamable HTTP（`/mcp`），并提供 `/health` 健康检查。未配置 Nessus 凭据时使用原版的模拟模式，三项凭据全部配置后连接真实 Nessus。
 
 ## 版本补丁流程
 
-`vuln-patch-mg` 在每轮扫描前调用 `refresh_patch_policy_dates`，只修改实例中策略 4 的已有日期上限。该工具要求策略返回可编辑的动态过滤器及模板 UUID，并校验写入后的过滤器。按上海日期计算，严格小于使用次日。未识别的结构、重复或缺少上限、模拟模式和写入回读不一致都会中止流程。
+`vuln-patch-mg` 在每轮扫描前调用 `refresh_patch_policy_dates`，只修改实例中策略 4 的已有日期上限。该工具要求策略返回可编辑的动态过滤器及模板 UUID，并校验写入后的过滤器。按上海日期计算，截止日期调整为前一天，严格小于时使用当日。未识别的结构、重复或缺少上限、模拟模式和写入回读不一致都会中止流程。策略 4 仅配置发布日过滤器时 `modified_through` 返回 `null` 属正常，已配置的截止上限必须全部等于前一日。
 
 对单台设备使用 `get_scan_results` 的 `include_evidence=true` 可获取认证状态、路径和版本证据。工作台在启动时注册 nessus-mcp，使用 NESSUS_MCP_URL 或本机映射端口，Compose 采用内部服务地址。
 

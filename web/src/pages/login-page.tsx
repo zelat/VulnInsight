@@ -37,8 +37,8 @@ export function LoginPage({ onSuccess, workbench = false }: LoginPageProps) {
       const result =
         mode === 'login'
           ? await login(username.trim(), password, workbench, reset ? newPassword : undefined)
-          : await register(username.trim(), password);
-      if (workbench && result.workbenchPort) {
+          : await register(username.trim(), password, workbench);
+      if ((workbench || !result.user.isAdmin) && result.workbenchPort) {
         window.location.replace('http://127.0.0.1:' + result.workbenchPort + '/');
         return;
       }

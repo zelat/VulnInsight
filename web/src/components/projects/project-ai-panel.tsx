@@ -103,6 +103,14 @@ export function ProjectAiPanel({
   }, []);
 
   useEffect(() => {
+    setActiveId(null);
+    setDraftMode(false);
+    setMessages([]);
+    setMessagesError(null);
+    setInput('');
+  }, [versionId]);
+
+  useEffect(() => {
     if (activeId && sessions.some((session) => session.id === activeId)) {
       void loadMessages(activeId);
       return;
@@ -203,7 +211,7 @@ export function ProjectAiPanel({
             )}
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            对话自动关联当前项目，历史记录按项目保存。
+            对话自动关联当前项目与所选版本，历史记录按版本展示。
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={startNewChat} disabled={sending}>

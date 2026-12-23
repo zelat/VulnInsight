@@ -206,10 +206,11 @@ export const generateMockScanResults = (targetIp: string, scanType: string) => {
 export const mockScans = new Map();
 
 // Function to create a new mock scan
-export const createMockScan = (target: string, scanType: string) => {
+export const createMockScan = (target: string, scanType: string, name: string) => {
   const scanId = `scan-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
   const scan = {
     id: scanId,
+    name,
     target: target,
     type: scanType,
     status: "queued",
@@ -249,6 +250,7 @@ export const getMockScanStatus = (scanId: string) => {
 
   return {
     id: scan.id,
+    name: scan.name,
     status: scan.status,
     target: scan.target,
     type: scan.type,

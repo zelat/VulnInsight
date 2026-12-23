@@ -65,7 +65,7 @@ export function AppShell({
             <LogOut className="size-4" />
           </Button>
         </header>}
-        <main className="min-h-0 flex-1 overflow-y-auto p-3 md:p-4 has-[[data-chat-ready]]:overflow-hidden has-[[data-chat-ready]]:pb-0">{children}</main>
+        <main className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain p-3 md:p-4 has-[[data-chat-ready]]:overflow-hidden has-[[data-chat-ready]]:pb-0">{children}</main>
       </div>
     );
   }
@@ -87,7 +87,7 @@ export function AppShell({
         onLogout={onLogout}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center gap-1.5 border-b border-border bg-background/85 px-3 backdrop-blur md:px-5">
           <Button
             variant="ghost"
@@ -131,7 +131,7 @@ export function AppShell({
         </header>
 
         <div className="flex min-h-0 flex-1">
-          <main className="page-glow min-w-0 flex-1 overflow-y-auto">
+          <main className="page-glow min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain">
             <div className="w-full p-3 md:p-4">
               {children}
             </div>
