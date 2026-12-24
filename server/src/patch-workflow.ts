@@ -53,13 +53,28 @@ interface State {
   reinstalled: Installation;
 }
 
+const COVERAGE_REPORT_MARKER = '<!-- vuln-patch-mg:coverage-report-template:v1.0 -->';
+
 function hasCoverageReportSections(text: string): boolean {
   const content = text.trim();
-  return content.length > 0 &&
+  return content.startsWith(COVERAGE_REPORT_MARKER) &&
+    /\{\{[^}]+\}\}/.test(content) === false &&
     /^#\s+\S/m.test(content) &&
-    /^#{2,6}\s*[^\n]*(覆盖范围|补丁覆盖)/m.test(content) &&
-    /^#{2,6}\s*[^\n]*阻塞/m.test(content) &&
-    /^#{2,6}\s*[^\n]*风险/m.test(content);
+    /^##\s+基本信息\s*$/m.test(content) &&
+    /^##\s+补丁覆盖范围\s*$/m.test(content) &&
+    /^###\s+一、覆盖总体\s*$/m.test(content) &&
+    /^###\s+二、已修复软件包清单（目标版本 → 补丁版本）\s*$/m.test(content) &&
+    /^###\s+三、覆盖的 USN 安全公告清单\s*$/m.test(content) &&
+    /^###\s+四、覆盖的组件\/路径\s*$/m.test(content) &&
+    /^##\s+阻塞点说明\s*$/m.test(content) &&
+    /^###\s+一、内核（未覆盖）\s*$/m.test(content) &&
+    /^###\s+二、系统安全更新缺口/m.test(content) &&
+    /^###\s+三、应用自带组件/m.test(content) &&
+    /^###\s+四、其他发现/m.test(content) &&
+    /^##\s+风险评估\s*$/m.test(content) &&
+    /^###\s+一、残留风险等级\s*$/m.test(content) &&
+    /^###\s+二、影响范围\s*$/m.test(content) &&
+    /^###\s+三、结论\s*$/m.test(content);
 }
 
 function validateCoverageState(root: string, project: ProjectRow, versionId: string, state: State) {

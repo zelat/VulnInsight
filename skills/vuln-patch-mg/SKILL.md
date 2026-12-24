@@ -29,13 +29,13 @@ description: 管理 VulnInsight 当前版本测试环境的 Nessus 漏洞扫描�
 
 3. **补丁制作**
    - 准入条件：节点 2 已通过验收且 `next=package`；已从目标核实 Ubuntu 22.04/24.04/26.04 LTS（amd64）版本、dpkg 架构、已安装软件包及版本和 APT 策略；已准备可联网的一次性同一基线构建克隆及所需软件源；已依据分析报告确定待修复漏洞、组件路径与修复版本清单。
-   - 输出交付物：新生成的离线包 `patches/ubuntu<版本>_amd64_security_patches_*.tar.gz`（含 `install.sh`、`packages/*.deb`、platform 标识）；归档内容清单、SHA-256 及试装检查记录；补丁覆盖说明（明确未覆盖的内核、配置项及其他发现）；标准 Markdown 格式的 `reports/补丁覆盖与阻塞报告-<版本号>.md`（需包含补丁覆盖范围、阻塞点说明、风险评估章节）；执行 `package 文件名 SHA256 报告文件名` 后 `.vuln-patch-mg.json` 中的 `patch.name`、`patch.hash`、`coverageReport`、`patchReview` 及 `next=coverage`。
-   - 验收标准：归档为本次新建且不复用旧归档；platform 与目标系统一致；`install.sh` 与 `packages/*.deb` 完整，包名、版本、架构经 `dpkg-deb` 逐条与基线修复版本核对并覆盖待修复项；SHA-256 与 `package` 校验一致；在相同基线离线克隆上试装通过（依赖、桌面组件新增、软件移除及 `dpkg --audit` 检查无异常）；补丁覆盖与阻塞报告为标准 Markdown 且完整覆盖补丁覆盖范围、阻塞点说明与风险评估；执行 `package` 成功且 `next=coverage`。存在缺失索引、下载失败、空包、无升级项或覆盖不足时，记录原因并停留在本节点，不得开始安装或复扫；完成 `package` 后等待用户在确认弹窗中确认接收，不得提前执行 `install`。
+   - 输出交付物：新生成的离线包 `patches/ubuntu<版本>_amd64_security_patches_*.tar.gz`（含 `install.sh`、`packages/*.deb`、platform 标识）；归档内容清单、SHA-256 及试装检查记录；补丁覆盖说明（明确未覆盖的内核、配置项及其他发现）；由标准模板 `assets/补丁覆盖与阻塞报告模板.md` 渲染生成的 `reports/补丁覆盖与阻塞报告-<版本号>.md`；执行 `package 文件名 SHA256 报告文件名` 后 `.vuln-patch-mg.json` 中的 `patch.name`、`patch.hash`、`coverageReport`、`patchReview` 及 `next=coverage`。
+   - 验收标准：归档为本次新建且不复用旧归档；platform 与目标系统一致；`install.sh` 与 `packages/*.deb` 完整，包名、版本、架构经 `dpkg-deb` 逐条与基线修复版本核对并覆盖待修复项；SHA-256 与 `package` 校验一致；在相同基线离线克隆上试装通过（依赖、桌面组件新增、软件移除及 `dpkg --audit` 检查无异常）；补丁覆盖与阻塞报告必须带标准模板标识并通过 `coverage-report.mjs validate` 校验，章节、表格、基本信息字段与标准模板完全一致且无未解析占位符；执行 `package` 成功且 `next=coverage`。存在缺失索引、下载失败、空包、无升级项或覆盖不足时，记录原因并停留在本节点，不得开始安装或复扫；完成 `package` 后等待用户在确认弹窗中确认接收，不得提前执行 `install`。
 
 4. **补丁覆盖与阻塞报告（强制产出与用户确认节点）**
-   - 准入条件：节点 3 已通过验收且 `next=coverage`；已在 `workspace.reportsDir` 生成标准 Markdown 报告（文件名包含“补丁覆盖与阻塞报告”，例如 `补丁覆盖与阻塞报告-<版本号>.md`），且 `coverageReport.name`/`coverageReport.hash` 与文件一致；`patchReview.status=pending`。
-   - 输出交付物：标准 Markdown 格式的补丁覆盖与阻塞报告，必须包含以下核心章节并给出可核对内容：`## 补丁覆盖范围`（已修复包与漏洞清单、覆盖组件/路径、未覆盖项）、`## 阻塞点说明`（未解决/未覆盖的内核、配置项、依赖或验证阻塞原因及处理建议）、`## 风险评估`（残留风险等级、影响范围、缓解措施与结论）；`.vuln-patch-mg.json` 中的 `coverageReport`、`patchReview` 记录；执行 `package 文件名 SHA256 报告文件名` 后 `next=coverage`；系统自动弹出确认对话框：① 确认接收当前补丁并继续推进后续流程（`next=install`）；② 指出当前补丁存在的不足并补充缺失内容，填写反馈并提交后流程回退至补丁制作（`next=package`，记录 `patchReview.feedback`）。
-   - 验收标准：报告为 `.md`/`.markdown` 文件、非空、使用 `#` 一级标题，并具备覆盖范围、阻塞点说明、风险评估章节；`package` 校验报告哈希通过且 `next=coverage`；收到用户确认接收后才可执行 `install`；若用户选择指出不足，必须读取 `patchReview.feedback`，重新制作补丁并更新报告后再次执行 `package`，再次等待用户确认；不得跳过确认或绕过报告校验。
+   - 准入条件：节点 3 已通过验收且 `next=coverage`；已使用标准模板 `assets/补丁覆盖与阻塞报告模板.md` 在 `workspace.reportsDir` 渲染生成报告（文件名包含“补丁覆盖与阻塞报告”，例如 `补丁覆盖与阻塞报告-<版本号>.md`），且 `coverageReport.name`/`coverageReport.hash` 与文件一致；`patchReview.status=pending`。
+   - 输出交付物：由标准模板 `assets/补丁覆盖与阻塞报告模板.md` 渲染输出并带模板标识的补丁覆盖与阻塞报告，必须完整包含模板定义的全部章节与表格：`## 基本信息`、`## 补丁覆盖范围`（含一、覆盖总体 / 二、已修复软件包清单 / 三、覆盖的 USN 安全公告清单 / 四、覆盖的组件/路径）、`## 阻塞点说明`（含一、内核 / 二、系统安全更新缺口 / 三、应用自带组件 / 四、其他发现）、`## 风险评估`（含一、残留风险等级 / 二、影响范围 / 三、结论）；`.vuln-patch-mg.json` 中的 `coverageReport`、`patchReview` 记录；执行 `package 文件名 SHA256 报告文件名` 后 `next=coverage`；系统自动弹出确认对话框：① 确认接收当前补丁并继续推进后续流程（`next=install`）；② 指出当前补丁存在的不足并补充缺失内容，填写反馈并提交后流程回退至补丁制作（`next=package`，记录 `patchReview.feedback`）。
+   - 验收标准：报告必须由 `scripts/coverage-report.mjs render` 基于当前标准模板渲染生成，文件为 `.md`/`.markdown`、非空、首行含模板标识、使用标准一级标题，且 `validate` 校验通过（占位符全部解析、章节结构与表格表头完全符合模板），不得使用旧版模板或手工改写模板结构；`package` 校验报告哈希通过且 `next=coverage`；收到用户确认接收后才可执行 `install`；若用户选择指出不足，必须读取 `patchReview.feedback`，重新制作补丁并更新数据后重新渲染报告，再次执行 `package`，再次等待用户确认；不得跳过确认或绕过报告校验。
 
 5. **漏洞修复**
    - 准入条件：节点 4 已通过验收（`patchReview.status=accepted` 且 `next=install`）；已记录当前测试环境恢复点并确认可回退；目标归档 SHA-256、platform 与补丁覆盖与阻塞报告已校验，具备在测试环境安装补丁的条件。
@@ -78,7 +78,11 @@ description: 管理 VulnInsight 当前版本测试环境的 Nessus 漏洞扫描�
 1. 从目标核实系统版本、dpkg 架构、已安装软件包及版本。随附脚本仅用于 Ubuntu 22.04、24.04、26.04 LTS（amd64）。在可联网的一次性目标克隆上构建，核对软件清单、架构和 APT 策略。构建机需要系统 python3-apt、可用的本发行版安全更新源，以及附件所需的桌面组件软件源。脚本读取现有 APT 配置和安全索引。使用新的临时构建目录，将本技能 scripts 下的两个脚本一同复制进去。
 2. 在克隆中运行 `bash export_security_patches_ubuntu.sh` 并检查完整日志。它会过滤多类内核包并尝试加入桌面组件。遇到缺失索引、下载失败、空包或无升级项时，分别记录原因；避免复用旧归档。
 3. 对本次 ubuntu<版本>_amd64_security_patches_*.tar.gz 列出归档内容，确认 platform 与目标系统一致，并核对 install.sh 和 packages/*.deb，记录 SHA-256。用 dpkg-deb 读取实际包名、版本和架构，逐条与基线发现的修复版本核对。明确列出未覆盖的内核、配置项及其他发现。先在相同基线的离线克隆上试装，检查依赖、桌面组件新增及软件移除情况。
-4. 在 `workspace.reportsDir` 编写标准 Markdown 格式的 `补丁覆盖与阻塞报告-<版本号>.md`，必须包含 `#` 一级标题以及补丁覆盖范围、阻塞点说明、风险评估等核心章节，确保排版清晰、结论可核对。若此前因用户指出不足而回退至本节点，必须先根据 `.vuln-patch-mg.json` 中的 `patchReview.feedback` 补充缺失内容并重新制包与更新报告。
+4. 补丁覆盖与阻塞报告必须使用唯一标准模板 `assets/补丁覆盖与阻塞报告模板.md` 渲染生成，不得使用旧版模板、不得手写其他格式。步骤如下：
+   - 先执行 `node "$SKILL/scripts/coverage-report.mjs" schema`，读取模板要求的顶层变量、循环字段与必需章节/表格。
+   - 将本次真实制包与试装证据整理为 JSON 数据文件（保存在版本目录 reports 与 patches 以外的临时位置），必须提供 `schema` 返回的全部顶层占位符，并为 `PACKAGES`、`USNS`、`UNCOVERED_USNS`、`APP_COMPONENTS` 提供对象数组（字段名与 `schema` 一致）；不得编造或留空任何字段，无对应内容时填写明确结论文本（如“无”）。
+   - 执行 `node "$SKILL/scripts/coverage-report.mjs" render <数据JSON路径> "<workspace.reportsDir>/补丁覆盖与阻塞报告-<版本号>.md"`，脚本会校验占位符解析、章节结构与表格表头并输出 SHA-256；随后执行 `node "$SKILL/scripts/coverage-report.mjs" validate "<报告路径>"`，必须返回 `valid=true`。
+   - 若此前因用户指出不足而回退至本节点，必须先根据 `.vuln-patch-mg.json` 中的 `patchReview.feedback` 补充缺失数据，重新制包并重新执行 `render` 覆盖旧报告，禁止在旧报告上手工增删章节。
 
 将新归档放到当前版本 patchesDir，并将补丁覆盖与阻塞报告放到当前版本 reportsDir，在工作区执行 `package 文件名 SHA256 报告文件名`。保留包名、校验值和报告文件名，回读 `next=coverage` 后停止操作，等待用户在确认弹窗中选择接收或指出不足。
 

@@ -260,11 +260,12 @@ test('user project create/update supports new fields and completion timestamp', 
     const update = await fetch(`${harness.baseUrl}/api/user/projects/update`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ id: created.project.id, lifecycleStatus: 'completed' }),
+      body: JSON.stringify({ id: created.project.id, lifecycleStatus: 'completed', version: 'v2.1' }),
     });
     assert.equal(update.status, 200);
-    const updated = (await update.json()) as { project: { lifecycleStatus: string } };
+    const updated = (await update.json()) as { project: { lifecycleStatus: string; version: string } };
     assert.equal(updated.project.lifecycleStatus, 'completed');
+    assert.equal(updated.project.version, 'v2.1');
 
     const list = await fetch(`${harness.baseUrl}/api/user/projects`, {
       headers: { Authorization: `Bearer ${token}` },

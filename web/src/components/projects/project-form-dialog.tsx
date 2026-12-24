@@ -23,6 +23,7 @@ interface ProjectFormDialogProps {
 interface FormState {
   name: string;
   product: string;
+  version: string;
 
   team: string;
   owner: string;
@@ -39,6 +40,7 @@ interface FormState {
 const EMPTY_FORM: FormState = {
   name: '',
   product: '',
+  version: '',
 
   team: '',
   owner: '',
@@ -56,6 +58,7 @@ function formFromProject(project: OwnerProjectDto): FormState {
   return {
     name: project.name,
     product: project.product,
+    version: project.version,
 
     team: project.team,
     owner: project.owner,
@@ -110,6 +113,7 @@ export function ProjectFormDialog({
     const payload: ProjectWritePayload = {
       name,
       product: form.product.trim(),
+      version: form.version.trim(),
 
       team: form.team.trim(),
       owner: form.owner.trim(),
@@ -184,6 +188,14 @@ export function ProjectFormDialog({
                 onChange={(event) => update('product', event.target.value)}
                 placeholder="例如：VulnSight 扫描引擎"
                 maxLength={100}
+              />
+            </Field>
+            <Field label="产品版本号">
+              <Input
+                value={form.version}
+                onChange={(event) => update('version', event.target.value)}
+                placeholder="例如：v1.0.0"
+                maxLength={50}
               />
             </Field>
             <Field label="产品负责人">

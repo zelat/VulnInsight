@@ -3,6 +3,7 @@ import { closeSync, mkdirSync, openSync, unlinkSync, createReadStream, existsSyn
 import { isIP } from 'node:net';
 import { basename, join, resolve } from 'node:path';
 import { render } from './report.mjs';
+import { TEMPLATE_MARKER, validateCoverageReport } from './coverage-report.mjs';
 
 const [dir, action, arg, digest, reportArg] = process.argv.slice(2);
 if (!dir || !action) throw Error('需要当前版本目录和操作');
@@ -46,10 +47,10 @@ function verifyCoverageReport(name) {
   const data = readFileSync(reportPath);
   const text = data.toString('utf8').trim();
   check(text.length > 0, '补丁覆盖与阻塞报告内容为空');
+  const validation = validateCoverageReport(text);
+  check(text.startsWith(TEMPLATE_MARKER) && validation.valid,
+    '补丁覆盖与阻塞报告不符合标准模板：' + validation.errors.join('；'));
   check(/^#\s+\S/m.test(text), '补丁覆盖与阻塞报告需使用标准 Markdown 一级标题');
-  check(/^#{2,6}\s*[^\n]*(覆盖范围|补丁覆盖)/m.test(text), '补丁覆盖与阻塞报告缺少“补丁覆盖范围”章节');
-  check(/^#{2,6}\s*[^\n]*阻塞/m.test(text), '补丁覆盖与阻塞报告缺少“阻塞点说明”章节');
-  check(/^#{2,6}\s*[^\n]*风险/m.test(text), '补丁覆盖与阻塞报告缺少“风险评估”章节');
   return { name, hash: createHash('sha256').update(data).digest('hex'), at: now() };
 }
 

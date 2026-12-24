@@ -32,13 +32,14 @@ const columns = [
   '扫描结果',
   '漏扫报告',
   '补丁下载链接',
+  '补丁SHA-256',
   '补丁覆盖与阻塞报告',
   '复扫时间',
   '复扫结果',
   '复扫报告',
 ];
 
-const widths = ['10%', '9%', '7%', '12%', '11%', '11%', '12%', '10%', '9%', '9%'];
+const widths = ['9%', '7%', '6%', '10%', '9%', '10%', '14%', '11%', '8%', '8%', '8%'];
 
 function calendarDate(value?: string) {
   // Keep the calendar day written in the report, regardless of the viewer's timezone.
@@ -242,7 +243,7 @@ export function VersionManagementList({ detail, busy, onSelect, onEdit, onDelete
           className="w-full max-w-full overflow-x-auto overscroll-x-contain border-t border-border [-webkit-overflow-scrolling:touch]"
           data-testid="version-list-scroll"
         >
-          <table aria-label="版本管理列表" className="w-full min-w-[1360px] table-fixed border-collapse text-left">
+          <table aria-label="版本管理列表" className="w-full min-w-[1600px] table-fixed border-collapse text-left">
             <thead className="bg-muted/70 text-xs text-muted-foreground">
               <tr>
                 {columns.map((label, index) => (
@@ -327,7 +328,7 @@ export function VersionManagementList({ detail, busy, onSelect, onEdit, onDelete
                         onDownload={() => downloadReport(initial)} /> : '—'}
                     </td>
 
-                    <td className="w-[14%] max-w-0 px-3 py-3 align-top text-[13px]">
+                    <td className="max-w-0 px-3 py-3 align-top text-[13px]">
                       {summary.patches.length ? (
                         <div className="w-full min-w-0 max-w-full space-y-1 overflow-hidden">
                           {summary.patches.map(patch => (
@@ -342,7 +343,20 @@ export function VersionManagementList({ detail, busy, onSelect, onEdit, onDelete
                       ) : '—'}
                     </td>
 
-                    <td className="w-[12%] max-w-0 px-3 py-3 align-top text-[13px]">
+                    <td className="px-3 py-3 align-top">
+                      {summary.patches.length ? (
+                        <div className="space-y-1">
+                          {summary.patches.map(patch => (
+                            <div key={patch.name} title={patch.sha256 || undefined}
+                              className="break-all font-mono text-[11px] leading-snug text-foreground/80">
+                              {patch.sha256 || '—'}
+                            </div>
+                          ))}
+                        </div>
+                      ) : '—'}
+                    </td>
+
+                    <td className="max-w-0 px-3 py-3 align-top text-[13px]">
                       {summary.coverageReport ? (
                         <a
                           href={artifactInlineUrl(detail.project.id, version.id, 'report', summary.coverageReport.name)}

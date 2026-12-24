@@ -545,6 +545,7 @@ export class Store {
     const mapping: Array<[keyof ProjectWriteInput, string]> = [
       ['name', 'name'],
       ['product', 'product'],
+      ['version', 'version'],
       ['status', 'status'],
       ['team', 'team'],
       ['owner', 'owner'],

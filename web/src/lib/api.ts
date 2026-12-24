@@ -209,6 +209,7 @@ export function fetchUserAiStatus(): Promise<AiStatus> {
 export interface ProjectWritePayload {
   name?: string;
   product?: string;
+  version?: string;
   status?: string;
   team?: string;
   owner?: string;

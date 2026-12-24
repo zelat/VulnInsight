@@ -280,6 +280,7 @@ function makeDetail(project: OwnerProjectDto): ProjectDetailDto {
           kind: 'patch',
           size: 512,
           updatedAt: '2026-12-15T02:00:00.000Z',
+          sha256: 'a'.repeat(64),
         },
       ],
     },
@@ -335,6 +336,7 @@ function makeDetail(project: OwnerProjectDto): ProjectDetailDto {
             kind: 'patch',
             size: 512,
             updatedAt: '2026-12-15T02:00:00.000Z',
+            sha256: 'a'.repeat(64),
           },
         ],
         coverageReport: {
@@ -967,7 +969,7 @@ describe('VulnSight app', () => {
 
   it('lets non-admin users access the dashboard and manage all projects without the harness entry', async () => {
     localStorage.setItem('vulnsight_token', 'tok');
-    installFetch({ me: NORMAL });
+    const mock = installFetch({ me: NORMAL });
     render(<App />);
 
     expect(await screen.findByRole('heading', { name: '项目管理' })).toBeTruthy();
@@ -986,7 +988,6 @@ describe('VulnSight app', () => {
     fireEvent.change(search, { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).queryByLabelText('版本')).toBeNull();
     expect(within(dialog).queryByLabelText('待处理任务量')).toBeNull();
     expect(within(dialog).getByText('产品负责人')).toBeTruthy();
     expect(within(dialog).getByText('运维负责人')).toBeTruthy();
@@ -995,8 +996,11 @@ describe('VulnSight app', () => {
       dialog.querySelector('input[placeholder="例如：支付网关安全加固"]')!,
       { target: { value: '新项目A' } },
     );
+    fireEvent.change(within(dialog).getByLabelText('产品版本号'), { target: { value: 'v3.0.0' } });
     fireEvent.click(screen.getByRole('button', { name: '创建项目' }));
     expect(await screen.findByText('新项目A')).toBeTruthy();
+    const createCall = mock.mock.calls.find(([input]) => String(input) === '/api/user/projects/create');
+    expect(JSON.parse(String(createCall![1]!.body)).version).toBe('v3.0.0');
 
     fireEvent.click(screen.getByRole('link', { name: 'Dashboard' }));
     expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeTruthy();
@@ -1586,8 +1590,9 @@ describe('VulnSight app', () => {
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(table.getAllByRole('columnheader').map(h => h.textContent)).toEqual([
       '版本号', '流程状态', '扫描日期', '扫描结果', '漏扫报告', '补丁下载链接',
-      '补丁覆盖与阻塞报告', '复扫时间', '复扫结果', '复扫报告',
+      '补丁SHA-256', '补丁覆盖与阻塞报告', '复扫时间', '复扫结果', '复扫报告',
     ]);
+    expect(table.getByText('a'.repeat(64))).toBeTruthy();
     expect(table.getAllByRole('row')).toHaveLength(2);
     expect(table.getByText('2026-12-15')).toBeTruthy();
     const reportLink = table.getByRole('link', { name: 'scan-report.html' });

@@ -38,7 +38,7 @@ import { patchWorkflow, resolvePatchReview, verifyRelease, workflowReportNames }
 import { buildRemediation } from './remediation.js';
 import { WorkflowError, WorkflowService, type PolicyCredentialSync } from './workflow-service.js';
 import { buildProjectContext } from './project-context.js';
-import { projectVersions, resolveVersion, writeProductVersion } from './product-versions.js';
+import { projectVersions, resolveVersion, syncLegacyVersionNumber, writeProductVersion } from './product-versions.js';
 import { seedInitialAdmin } from './seed.js';
 import {
   LIFECYCLE_STATUSES,
@@ -211,8 +211,7 @@ function readProjectFields(
   const product = pickString('product');
   if (product !== undefined) input.product = product.trim().slice(0, 100);
   const version = pickString('version');
-  // Older clients may supply the initial version. Subsequent changes go through version management.
-  if (requireName && version !== undefined) input.version = version.trim().slice(0, 50);
+  if (version !== undefined) input.version = version.trim().slice(0, 50);
 
   const status = pickString('status');
   if (status !== undefined) {
@@ -961,6 +960,9 @@ export function createApp(options: AppOptions = {}): AppContext {
       input.lifecycleStatus === 'completed' || input.status === 'patch_released';
     if (becomesCompleted && !existing.completed_at) {
       input.completedAt = nowIso;
+    }
+    if (input.version !== undefined && input.version !== (existing.version || '')) {
+      syncLegacyVersionNumber(store, workspaceRoot, existing, input.version, nowIso);
     }
     const row = store.updateProject(id, auth.user.id, input);
     if (!row) {

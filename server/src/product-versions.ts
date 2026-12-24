@@ -34,6 +34,18 @@ export function resolveVersion(versions: ProductVersionDto[], id: unknown, requi
   return versions[0]?.id ?? null;
 }
 
+export function syncLegacyVersionNumber(
+  store: Store, root: string, project: ProjectRow, number: string, now: string,
+) {
+  const versions = projectVersions(store, root, project);
+  const legacy = versions.find(v => v.id === project.id);
+  if (!legacy || !number || legacy.number === number) return;
+  if (versions.some(v => v.id !== legacy.id && v.number.toLowerCase() === number.toLowerCase())) {
+    throw new WorkspaceError('项目中已存在该版本号', 409);
+  }
+  store.transaction(() => store.saveProductVersion({ ...legacy, number, updatedAt: now }));
+}
+
 export function writeProductVersion(
   store: Store, root: string, project: ProjectRow, action: 'create' | 'update' | 'delete',
   body: Record<string, unknown>, now: string,

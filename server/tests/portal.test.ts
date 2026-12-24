@@ -14,6 +14,120 @@ import { insertTestProject } from './fixtures/project.js';
 
 const FIXED_NOW = new Date('2026-12-15T08:00:00.000Z');
 
+const COVERAGE_TEMPLATE_MARKER = '<!-- vuln-patch-mg:coverage-report-template:v1.0 -->';
+
+function standardCoverageReport(note = '- 已覆盖目标漏洞') {
+  return `${COVERAGE_TEMPLATE_MARKER}
+# 演示产品 v1 补丁覆盖与阻塞报告
+
+> 本报告为 vuln-patch-mg 流程节点「补丁制作 → 补丁覆盖与阻塞报告」的强制产出，供用户确认接收或退回补丁。
+
+## 基本信息
+
+| 项目 | 内容 |
+| --- | --- |
+| 项目 / 产品 | 演示产品（项目 ID \`p1\`） |
+| 版本 | v1（版本 ID \`v1\`） |
+| 测试目标 | \`10.0.0.1\`（单目标，已授权） |
+| 目标系统 | Ubuntu 24.04 LTS，amd64 |
+| 初扫任务 | Nessus 策略 4，扫描 ID \`1\` |
+| 初扫时间 | 2026-12-15T00:00:00Z |
+| 初扫结果 | ${note} |
+| 补丁归档 | \`fix.tar.gz\` |
+| 补丁 SHA-256 | \`${'a'.repeat(64)}\` |
+| 补丁大小 | 1,024 字节 |
+| Platform | \`ubuntu 24.04 amd64\` |
+| 制包/试装日期 | 2026-12-15 |
+
+## 补丁覆盖范围
+
+### 一、覆盖总体
+
+- 补丁在**全新的一次性构建克隆**（非复用旧归档）中制作，构建目录 \`build-1\`。
+- 归档包含：\`install.sh\`、\`platform\`、\`packages/\`。
+- ${note}
+- 与目标基线逐条比对（\`dpkg --compare-versions\`）：1 条升级。
+- 安全更新覆盖：已覆盖 1 条 USN。
+- 无兼容处理说明。
+- 归档校验：通过。
+
+### 二、已修复软件包清单（目标版本 → 补丁版本）
+
+> 共 1 个唯一软件包。
+
+| 软件包 | 目标已安装版本 | 补丁版本 | 架构 |
+| --- | --- | --- | --- |
+| demo | 1.0-1 | 1.0-2 | amd64 |
+
+### 三、覆盖的 USN 安全公告清单
+
+- 已覆盖：1 条；未覆盖：0 条。
+
+| 插件 ID | 级别 | 公告 | 覆盖状态 |
+| --- | --- | --- | --- |
+| 1 | 高危 | 演示公告 | 已覆盖 |
+
+### 四、覆盖的组件/路径
+
+- 覆盖系统软件包管理路径。
+- 覆盖系统安全域。
+- **未覆盖路径/组件**：无。
+
+## 阻塞点说明
+
+以下阻塞点不在可修复范围内。
+
+### 一、内核（未覆盖）
+
+- 内核不在补丁范围。
+- 已锁定内核包。
+- 阻塞原因：无可用内核安全更新。
+
+### 二、系统安全更新缺口（0 条 USN 未覆盖）
+
+| 插件 ID | 级别 | 公告 | 未覆盖原因 |
+| --- | --- | --- | --- |
+| 1 | 低危 | 演示公告 | 无缺口 |
+
+- 处理建议：无。
+
+### 三、应用自带组件（非 dpkg 管理，无法由 Ubuntu 补丁覆盖）
+
+应用自带组件不在系统补丁范围内。
+
+| 类别 | 插件数 | 严重 | 高危 | 中危 | 阻断级实例 | 典型发现示例 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 演示组件 | 1 | 0 | 1 | 0 | 1 | 演示发现 |
+
+- 典型组件：演示组件。
+- 其他组件与插件：无。
+- 处理建议：由应用维护方升级。
+
+### 四、其他发现（无路径证据等）
+
+- 无其他发现。
+- 配置项需单独处理。
+
+## 风险评估
+
+### 一、残留风险等级
+
+- **综合残留风险等级：低**。
+- 依据：补丁覆盖全部目标 USN。
+
+### 二、影响范围
+
+- 主机：演示主机。
+- 暴露面：系统层已收敛。
+
+### 三、结论
+
+- 本补丁可作为系统软件包安全基线补丁使用。
+- 不构成完整漏洞修复的部分已说明。
+- 建议：确认接收并进入安装与复扫验证。
+`;
+}
+
 interface Harness {
   ctx: AppContext;
   baseUrl: string;
@@ -192,6 +306,12 @@ test('project workspace lifecycle: env fields, scan parsing, artifacts, links, r
       }),
     );
     assert.equal(uploadPatch.status, 201);
+    const { createHash } = await import('node:crypto');
+    const uploadPatchBody = (await uploadPatch.json()) as { artifact: { sha256?: string } };
+    assert.equal(
+      uploadPatchBody.artifact.sha256,
+      createHash('sha256').update('--- a/app.ts\n+++ b/app.ts\n').digest('hex'),
+    );
 
     const linkRes = await fetch(
       `${harness.baseUrl}/api/user/projects/patch-links/add`,
@@ -727,8 +847,7 @@ test('managed patch releases require two independent clean scans and the install
   const hash = createHash('sha256').update('fixture').digest('hex');
   const coverageName = '补丁覆盖与阻塞报告-v1.md';
   const writeCoverage = () => writeFileSync(join(folder, 'reports', coverageName),
-    '# 补丁覆盖与阻塞报告\n\n## 补丁覆盖范围\n\n- 已覆盖本次高危与中危漏洞\n\n' +
-    '## 阻塞点说明\n\n- 无阻塞项\n\n## 风险评估\n\n- 残留风险低\n');
+    standardCoverageReport('- 已覆盖本次高危与中危漏洞'));
   writeCoverage();
   assert.equal(run('package', patchFile, hash, coverageName).next, 'coverage');
   const pendingReview = await detail();
@@ -833,9 +952,7 @@ test('patch coverage report gates patch install and review rework rolls back to 
   assert.throws(() => run('package', patchFile, hash), /补丁覆盖与阻塞报告/);
   writeFileSync(reportPath, '# 补丁覆盖与阻塞报告\n\n## 补丁覆盖范围\n\n- 已覆盖演示漏洞\n');
   assert.throws(() => run('package', patchFile, hash, reportName), /阻塞点说明/);
-  writeFileSync(reportPath,
-    '# 补丁覆盖与阻塞报告\n\n## 补丁覆盖范围\n\n- 已覆盖演示漏洞\n\n' +
-    '## 阻塞点说明\n\n- 无阻塞项\n\n## 风险评估\n\n- 残留风险低\n');
+  writeFileSync(reportPath, standardCoverageReport('- 已覆盖演示漏洞'));
   assert.equal(run('package', patchFile, hash, reportName).next, 'coverage');
   const pending = await detail();
   assert.equal(pending.patchWorkflow.stage, 'patch_review');
@@ -866,9 +983,7 @@ test('patch coverage report gates patch install and review rework rolls back to 
 
   writeFileSync(patch, 'fixture2');
   const hash2 = createHash('sha256').update('fixture2').digest('hex');
-  writeFileSync(reportPath,
-    '# 补丁覆盖与阻塞报告\n\n## 补丁覆盖范围\n\n- 已补充 libssl3 依赖包\n\n' +
-    '## 阻塞点说明\n\n- 无阻塞项\n\n## 风险评估\n\n- 残留风险低\n');
+  writeFileSync(reportPath, standardCoverageReport('- 已补充 libssl3 依赖包'));
   assert.equal(run('package', patchFile, hash2, reportName).next, 'coverage');
   const accept = await post('workflow/patch-review', { ...ids, action: 'accept' });
   assert.equal(accept.status, 200);
@@ -989,9 +1104,7 @@ test('workflow status syncs live progress messages and completes on release', as
   writeFileSync(patch, 'fixture');
   const hash = createHash('sha256').update('fixture').digest('hex');
   const coverageName = '补丁覆盖与阻塞报告-v1.md';
-  writeFileSync(join(folder, 'reports', coverageName),
-    '# 补丁覆盖与阻塞报告\n\n## 补丁覆盖范围\n\n- 已覆盖目标漏洞\n\n' +
-    '## 阻塞点说明\n\n- 无阻塞项\n\n## 风险评估\n\n- 残留风险低\n');
+  writeFileSync(join(folder, 'reports', coverageName), standardCoverageReport('- 已覆盖目标漏洞'));
   assert.equal(run('package', patchFile, hash, coverageName).next, 'coverage');
   assert.equal(run('accept').next, 'install');
   run('install', hash);
@@ -1524,9 +1637,7 @@ test('remediation dashboard snapshot is built from full raw scans and isolated p
   writeFileSync(join(folderA, 'patches', patchFile), 'fixture');
   const hash = createHash('sha256').update('fixture').digest('hex');
   const coverageName = '补丁覆盖与阻塞报告-v1.md';
-  writeFileSync(join(folderA, 'reports', coverageName),
-    '# 补丁覆盖与阻塞报告\n\n## 补丁覆盖范围\n\n- 已覆盖目标漏洞\n\n' +
-    '## 阻塞点说明\n\n- 无阻塞项\n\n## 风险评估\n\n- 残留风险低\n');
+  writeFileSync(join(folderA, 'reports', coverageName), standardCoverageReport('- 已覆盖目标漏洞'));
   assert.equal((runA('package', patchFile, hash, coverageName) as { next: string }).next, 'coverage');
   assert.equal((runA('accept') as { next: string }).next, 'install');
   runA('install', hash);

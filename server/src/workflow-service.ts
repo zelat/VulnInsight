@@ -87,7 +87,7 @@ export class WorkflowService {
     const instruction =
       `请使用 vuln-patch-mg skill，针对当前版本「${version.number}」执行完整的漏洞处理流程：` +
       '漏洞扫描、漏洞分析报告、补丁制作、补丁覆盖与阻塞报告、补丁安装、漏洞复扫与交付验证；' +
-      '补丁制作完成后必须产出标准 Markdown 格式的补丁覆盖与阻塞报告并等待用户在确认弹窗中选择接收或退回，' +
+      '补丁制作完成后必须使用 skill 标准模板 assets/补丁覆盖与阻塞报告模板.md 通过 coverage-report.mjs render 渲染报告并等待用户在确认弹窗中选择接收或退回，' +
       '严格按照 SKILL.md 与 workflow.mjs 返回的 next 推进，并持续同步当前操作、漏洞信息、处理进度和产出文件。';
     return `/goal [VulnInsight ${project.id}/${version.id}] ` + buildChatPrompt(
       rawContext,
@@ -114,7 +114,7 @@ export class WorkflowService {
         '不要重新制包或跳过前置校验。'
       : `用户指出当前补丁存在以下不足并补充了缺失内容：\n${feedback.trim()}\n` +
         '流程已回退至补丁制作阶段（next=package）。请使用 vuln-patch-mg skill 重新读取 .vuln-patch-mg.json 中的 ' +
-        'patchReview.feedback，重新制作补丁、更新补丁覆盖与阻塞报告，执行 package 后等待用户确认，不得提前安装。';
+        'patchReview.feedback，重新制作补丁、补充数据并重新渲染补丁覆盖与阻塞报告，执行 package 后等待用户确认，不得提前安装。';
     return `/goal [VulnInsight ${project.id}/${version.id}] ` + buildChatPrompt(
       rawContext,
       instruction,

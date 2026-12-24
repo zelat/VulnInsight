@@ -119,6 +119,7 @@ export interface ArtifactFileDto {
   kind: 'report' | 'patch';
   size: number;
   updatedAt: string;
+  sha256?: string;
 }
 
 export interface PatchLinkDto {

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import type { Store } from './db.js';
@@ -84,13 +85,15 @@ export function listArtifacts(root: string, projectId: string, versionId = proje
     for (const entry of entries) {
       if (!entry.isFile()) continue;
       try {
-        const stat = statSync(join(dir, entry.name));
+        const fullPath = join(dir, entry.name);
+        const stat = statSync(fullPath);
         files.push({
           name: entry.name,
           versionId,
           kind,
           size: stat.size,
           updatedAt: stat.mtime.toISOString(),
+          ...(kind === 'patch' ? { sha256: fileSha256(fullPath, stat.mtimeMs, stat.size) } : {}),
         });
       } catch {
         // ignore vanished files
@@ -99,6 +102,17 @@ export function listArtifacts(root: string, projectId: string, versionId = proje
     return files.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.name.localeCompare(b.name));
   };
   return { reports: collect('report'), patches: collect('patch') };
+}
+
+const sha256Cache = new Map<string, { key: string; digest: string }>();
+
+function fileSha256(path: string, mtimeMs: number, size: number): string {
+  const key = `${mtimeMs}:${size}`;
+  const cached = sha256Cache.get(path);
+  if (cached?.key === key) return cached.digest;
+  const digest = createHash('sha256').update(readFileSync(path)).digest('hex');
+  sha256Cache.set(path, { key, digest });
+  return digest;
 }
 
 export function artifactPath(root: string, projectId: string, kind: ArtifactKind, fileName: string, versionId = projectId): string {
@@ -121,7 +135,14 @@ export function saveArtifact(
   const target = artifactPath(root, projectId, kind, safe, versionId);
   writeFileSync(target, data);
   const stat = statSync(target);
-  return { name: safe, kind, versionId, size: stat.size, updatedAt: stat.mtime.toISOString() };
+  return {
+    name: safe,
+    kind,
+    versionId,
+    size: stat.size,
+    updatedAt: stat.mtime.toISOString(),
+    ...(kind === 'patch' ? { sha256: createHash('sha256').update(data).digest('hex') } : {}),
+  };
 }
 
 export function deleteArtifact(root: string, projectId: string, kind: ArtifactKind, fileName: string, versionId = projectId): boolean {
