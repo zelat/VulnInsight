@@ -140,6 +140,32 @@ window.__ModuleLoader__.load({
 
     function apply(ctx) {
       installSidebarFileFallback(ctx);
+      if (typeof document !== 'undefined') {
+        const memberStyle = document.createElement('style');
+        memberStyle.textContent = [
+          'html[data-vulnsight-role="member"] nav:has(button[aria-label="Dashboard"]) > div:not(:has(button[aria-label="Dashboard"])):not(:has(button[aria-label="项目管理"])) { display: none !important; }',
+          'html[data-vulnsight-role="member"] div:has(> [data-slot="sidebar.settings"]), html[data-vulnsight-role="member"] div:has(> [data-slot="sidebar.footer.action"]) { display: none !important; }',
+        ].join('\n');
+        document.head.appendChild(memberStyle);
+        ctx.effect?.(() => {
+          let active = true;
+          if (typeof fetch === 'function') {
+            fetch('/vulninsight/account', { credentials: 'same-origin' })
+              .then(response => response.ok ? response.json() : null)
+              .then(account => {
+                if (active && account?.isAdmin === false && document.documentElement) {
+                  document.documentElement.dataset.vulnsightRole = 'member';
+                }
+              })
+              .catch(() => {});
+          }
+          return () => {
+            active = false;
+            memberStyle.remove();
+            if (document.documentElement) delete document.documentElement.dataset.vulnsightRole;
+          };
+        }, 'vulnsight: hide member sidebar entries');
+      }
       // A new project can be registered on demand before the DSH client
       // receives its workspace stream update. Never fall back to the last cwd.
       async function versionSessions(chat, signal, sessionId) {

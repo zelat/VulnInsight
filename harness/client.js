@@ -348,9 +348,33 @@ window.__ModuleLoader__.load({
       if (typeof document !== 'undefined') {
         const style = document.createElement('style');
         style.textContent = 'div:has(> [data-slot="sidebar.session.action"]) { display: none !important; }';
+        const memberStyle = document.createElement('style');
+        memberStyle.textContent = [
+          'html[data-vulnsight-role="member"] nav:has(button[aria-label="Dashboard"]) > div:not(:has(button[aria-label="Dashboard"])):not(:has(button[aria-label="项目管理"])) { display: none !important; }',
+          'html[data-vulnsight-role="member"] div:has(> [data-slot="sidebar.settings"]), html[data-vulnsight-role="member"] div:has(> [data-slot="sidebar.footer.action"]) { display: none !important; }',
+        ].join('\n');
         document.head.appendChild(style);
+        document.head.appendChild(memberStyle);
         if (typeof ctx.effect === 'function') {
           ctx.effect(() => () => style.remove(), 'vulnsight: hide new session row');
+          ctx.effect(() => {
+            let active = true;
+            if (typeof fetch === 'function') {
+              fetch('/vulninsight/account', { credentials: 'same-origin' })
+                .then(response => response.ok ? response.json() : null)
+                .then(account => {
+                  if (active && account?.isAdmin === false && document.documentElement) {
+                    document.documentElement.dataset.vulnsightRole = 'member';
+                  }
+                })
+                .catch(() => {});
+            }
+            return () => {
+              active = false;
+              memberStyle.remove();
+              if (document.documentElement) delete document.documentElement.dataset.vulnsightRole;
+            };
+          }, 'vulnsight: hide member sidebar entries');
         }
       }
 

@@ -101,7 +101,7 @@ function registerPlugin(ctx, db, settings, createWorkbenchContext) {
   });
   const login = portalOrigin + '/?workbench=1';
   const lookup = db.prepare(`
-    SELECT s.user_id FROM portal_sessions s
+    SELECT s.user_id, u.is_admin FROM portal_sessions s JOIN portal_users u ON u.id = s.user_id
     WHERE s.workbench_hash = ? AND s.expires_at > ?
   `);
   const peers = new Map();
@@ -152,6 +152,27 @@ function registerPlugin(ctx, db, settings, createWorkbenchContext) {
       }
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ portalOrigin }));
+    },
+  }));
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/vulninsight/account',
+    auth: 'required',
+    handler(req, res, peer) {
+      if (peer?.principal?.kind !== 'owner') return res.writeHead(403).end();
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { Allow: 'GET, HEAD' }).end();
+        return;
+      }
+      let isAdmin = true;
+      if (authEnabled) {
+        const hash = session(req);
+        const account = hash && lookup.get(hash, Date.now());
+        if (!account) return res.writeHead(401).end();
+        isAdmin = Boolean(account.is_admin);
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ isAdmin }));
     },
   }));
   ctx.inject(['workspaceRegistry'], scope => {

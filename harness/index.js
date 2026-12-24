@@ -38,7 +38,7 @@ export function apply(ctx) {
   });
   const login = process.env.VI_PORTAL_ORIGIN + '/?workbench=1';
   const lookup = db.prepare(`
-    SELECT s.user_id FROM portal_sessions s
+    SELECT s.user_id, u.is_admin FROM portal_sessions s JOIN portal_users u ON u.id = s.user_id
     WHERE s.workbench_hash = ? AND s.expires_at > ?
   `);
   const peers = new Map();
@@ -80,12 +80,18 @@ export function apply(ctx) {
       scope.logger.warn('Project workspace sync failed', error);
     }).finally(() => { running = undefined; });
     scope.on('webserver/request', async (req, res, next) => {
-      if (req.method !== 'GET' || req.url !== '/vulninsight/workspaces') return next();
+      const path = req.url?.split('?')[0];
+      if (req.method !== 'GET' || (path !== '/vulninsight/workspaces' && path !== '/vulninsight/account')) return next();
       res.setHeader('Cache-Control', 'no-store');
       const hash = session(req);
       const account = hash && lookup.get(hash, Date.now());
       if (!account) {
         res.writeHead(401).end();
+        return;
+      }
+      if (path === '/vulninsight/account') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ isAdmin: Boolean(account.is_admin) }));
         return;
       }
       const entries = await refresh();
