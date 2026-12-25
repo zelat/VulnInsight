@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, statSync, statfsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { normalizePipelineStage } from './types.js';
@@ -130,16 +130,48 @@ export class Store {
     if (dbPath !== ':memory:') {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
-    this.db = new DatabaseSync(dbPath);
     try {
-      this.db.exec('PRAGMA journal_mode = WAL');
+      this.db = new DatabaseSync(dbPath);
+      try {
+        this.db.exec('PRAGMA journal_mode = WAL');
+      } catch (error) {
+        // 某些文件系统/数据卷不支持 WAL 共享内存，回退到兼容的回滚日志模式
+        console.warn(`[vulnsight] SQLite WAL 模式不可用，回退为 DELETE 日志模式: ${(error as Error).message}`);
+        this.db.exec('PRAGMA journal_mode = DELETE');
+      }
+      this.db.exec('PRAGMA foreign_keys = ON');
+      this.migrate();
     } catch (error) {
-      // 某些文件系统/数据卷不支持 WAL 共享内存，回退到兼容的回滚日志模式
-      console.warn(`[vulnsight] SQLite WAL 模式不可用，回退为 DELETE 日志模式: ${(error as Error).message}`);
-      this.db.exec('PRAGMA journal_mode = DELETE');
+      this.logDatabaseDiagnostics(dbPath, error);
+      throw error;
     }
-    this.db.exec('PRAGMA foreign_keys = ON');
-    this.migrate();
+  }
+
+  private logDatabaseDiagnostics(dbPath: string, error: unknown): void {
+    if (typeof dbPath !== 'string' || dbPath === ':memory:') return;
+    const dir = dirname(dbPath);
+    try {
+      const dirStat = statSync(dir);
+      const fs = statfsSync(dir);
+      const freeMb = Math.round((Number(fs.bavail) * Number(fs.bsize)) / 1024 / 1024);
+      const files = ['', '-wal', '-shm', '-journal']
+        .map((suffix) => {
+          try {
+            const st = statSync(dbPath + suffix);
+            return `${dbPath + suffix} mode=${(st.mode & 0o777).toString(8)} uid=${st.uid} gid=${st.gid} size=${st.size}`;
+          } catch {
+            return `${dbPath + suffix} (missing)`;
+          }
+        })
+        .join('; ');
+      const err = error as NodeJS.ErrnoException & { errcode?: number; errstr?: string };
+      console.error(
+        `[vulnsight] SQLite 初始化失败: path=${dbPath} uid=${process.getuid?.() ?? 'n/a'} gid=${process.getgid?.() ?? 'n/a'} ` +
+        `dirMode=${(dirStat.mode & 0o777).toString(8)} dirUid=${dirStat.uid} free=${freeMb}MB errcode=${err?.errcode ?? 'n/a'} errstr=${err?.errstr ?? err?.message}; ${files}`,
+      );
+    } catch (diagError) {
+      console.error(`[vulnsight] SQLite 诊断信息收集失败: ${(diagError as Error).message}`);
+    }
   }
 
   close(): void {

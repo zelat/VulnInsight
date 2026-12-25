@@ -15,13 +15,28 @@ diagnose() {
   echo "[entrypoint] 请确认: 1) 数据卷非只读且磁盘/I/O 正常；2) docker-compose 的 vulninsight 服务具备 cap_add: CHOWN/SETUID/SETGID；3) 数据卷可被 node 用户(uid 1000)或当前用户写入。" >&2
 }
 
-check_writable() {
-  # $1 为需要测试写入的用户命令前缀（空表示当前用户）
+run_as() {
+  # $1 为用户命令前缀（如 "su-exec node"），空表示当前用户
   if [ -n "$1" ]; then
-    $1 sh -c "touch '$DATA_DIR/.write-test' && rm -f '$DATA_DIR/.write-test'" 2>/dev/null
+    $1 sh -c "$2"
   else
-    touch "$DATA_DIR/.write-test" 2>/dev/null && rm -f "$DATA_DIR/.write-test"
+    sh -c "$2"
   fi
+}
+
+check_writable() {
+  run_as "$1" "touch '$DATA_DIR/.write-test' && rm -f '$DATA_DIR/.write-test'" 2>/dev/null || return 1
+  PROBE_DB="$DATA_DIR/.sqlite-probe-$(date +%s)-$$.db"
+  # 清理历史探测残留（必须以目标用户身份清理，避免 root 无权限删除 node 属主文件）
+  run_as "$1" "rm -f '$DATA_DIR'/.sqlite-probe*.db '$DATA_DIR'/.sqlite-probe*.db-*" 2>/dev/null || true
+  # 模拟应用真实 SQLite 写入（创建/写入/删除），提前暴露磁盘配额、I/O 或只读文件系统问题
+  PROBE_ERR="$(run_as "$1" "node -e \"const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync('$PROBE_DB'); db.exec('CREATE TABLE probe(x)'); db.exec('INSERT INTO probe VALUES(1)'); db.close();\"" 2>&1)" || {
+    echo "[entrypoint] SQLite 写入探测失败 ($DATA_DIR): $PROBE_ERR" >&2
+    run_as "$1" "rm -f '$PROBE_DB' '$PROBE_DB'-*" 2>/dev/null || true
+    return 1
+  }
+  run_as "$1" "rm -f '$PROBE_DB' '$PROBE_DB'-*" 2>/dev/null || true
+  return 0
 }
 
 mkdir -p "$DATA_DIR"

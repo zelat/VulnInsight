@@ -19,11 +19,11 @@ USAGE
 
 reset_data=false
 mcp_auto=""
-build_args=()
+no_cache=false
 while (( $# > 0 )); do
   case "$1" in
     --reset-data) reset_data=true ;;
-    --no-cache) build_args=(--no-cache) ;;
+    --no-cache) no_cache=true ;;
     --ui-mcp) mcp_auto=false ;;
     --auto-mcp) mcp_auto=true ;;
     -h|--help) usage; exit 0 ;;
@@ -42,7 +42,11 @@ compose=(docker compose --file "$repo_dir/docker-compose.yml")
 "${compose[@]}" config --quiet
 
 printf '重建 VulnInsight 和 Nessus MCP 镜像。\n'
-"${compose[@]}" build "${build_args[@]}"
+if [[ "$no_cache" == true ]]; then
+  "${compose[@]}" build --no-cache
+else
+  "${compose[@]}" build
+fi
 
 if [[ "$reset_data" == true ]]; then
   printf '删除当前 Compose 项目的容器和数据卷。\n'

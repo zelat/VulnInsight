@@ -18,6 +18,10 @@ services:
   vulninsight:
     <<: *service-defaults
     # 入口脚本以 root 修正历史数据卷属主后降权到 node 用户运行
+    # 旧内核（如 4.19）+ Docker 24 默认 seccomp 会拦截 Node 24 SQLite 所需系统调用，导致 SQLITE_IOERR_WRITE
+    security_opt:
+      - no-new-privileges:true
+      - seccomp:unconfined
     cap_add:
       - CHOWN
       - SETUID

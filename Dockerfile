@@ -24,7 +24,9 @@ COPY --from=build /app/web/dist ./web/dist
 COPY harness/ ./harness/
 COPY skills/vuln-patch-mg/ ./skills/vuln-patch-mg/
 COPY deploy/app/ ./deploy/app/
-RUN chmod -R a+rX /app \
+RUN sed -i 's/\r$//' deploy/app/entrypoint.sh \
+  && find skills -type f -name '*.sh' -exec sed -i 's/\r$//' {} + \
+  && chmod -R a+rX /app \
   && chmod 755 deploy/app/entrypoint.sh \
   && mkdir -p server/data \
   && chown node:node server/data
