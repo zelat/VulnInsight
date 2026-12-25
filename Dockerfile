@@ -11,7 +11,7 @@ RUN npm run build
 
 FROM node:24-alpine
 ENV NODE_ENV=production
-RUN apk add --no-cache bash git tzdata \
+RUN apk add --no-cache bash git tzdata su-exec \
   && npm install -g pnpm@10.34.10
 WORKDIR /app
 COPY --from=build /app/package.json ./
@@ -24,6 +24,10 @@ COPY --from=build /app/web/dist ./web/dist
 COPY harness/ ./harness/
 COPY skills/vuln-patch-mg/ ./skills/vuln-patch-mg/
 COPY deploy/app/ ./deploy/app/
-RUN mkdir -p server/data && chown node:node server/data
-USER node
+RUN chmod -R a+rX /app \
+  && chmod 755 deploy/app/entrypoint.sh \
+  && mkdir -p server/data \
+  && chown node:node server/data
+USER root
+ENTRYPOINT ["/app/deploy/app/entrypoint.sh"]
 CMD ["./node_modules/.bin/concurrently", "-k", "-n", "app,ports", "npm start", "node deploy/app/loopback-relay.mjs"]

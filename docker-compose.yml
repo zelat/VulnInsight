@@ -17,6 +17,11 @@ x-service-defaults: &service-defaults
 services:
   vulninsight:
     <<: *service-defaults
+    # 入口脚本以 root 修正历史数据卷属主后降权到 node 用户运行
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
     build:
       context: .
     image: vulninsight-app:local

@@ -131,7 +131,13 @@ export class Store {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL');
+    try {
+      this.db.exec('PRAGMA journal_mode = WAL');
+    } catch (error) {
+      // 某些文件系统/数据卷不支持 WAL 共享内存，回退到兼容的回滚日志模式
+      console.warn(`[vulnsight] SQLite WAL 模式不可用，回退为 DELETE 日志模式: ${(error as Error).message}`);
+      this.db.exec('PRAGMA journal_mode = DELETE');
+    }
     this.db.exec('PRAGMA foreign_keys = ON');
     this.migrate();
   }
