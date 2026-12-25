@@ -212,6 +212,10 @@ function readProjectFields(
   if (product !== undefined) input.product = product.trim().slice(0, 100);
   const version = pickString('version');
   if (version !== undefined) input.version = version.trim().slice(0, 50);
+  const baselineVersion = pickString('baselineVersion');
+  if (baselineVersion !== undefined) input.baselineVersion = baselineVersion.trim().slice(0, 100);
+  const hardwareModel = pickString('hardwareModel');
+  if (hardwareModel !== undefined) input.hardwareModel = hardwareModel.trim().slice(0, 100);
 
   const status = pickString('status');
   if (status !== undefined) {
@@ -894,6 +898,8 @@ export function createApp(options: AppOptions = {}): AppContext {
           name: input.name!,
           product: input.product || '',
           version: input.version || '',
+          baselineVersion: input.baselineVersion || '',
+          hardwareModel: input.hardwareModel || '',
           status,
           team: input.team || '',
           owner: input.owner ?? auth.user.username,

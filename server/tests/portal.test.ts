@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +17,79 @@ import { insertTestProject } from './fixtures/project.js';
 const FIXED_NOW = new Date('2026-12-15T08:00:00.000Z');
 
 const COVERAGE_TEMPLATE_MARKER = '<!-- vuln-patch-mg:coverage-report-template:v1.0 -->';
+
+function standardPatchBytes() {
+  const work = mkdtempSync(join(tmpdir(), 'patch-fixture-'));
+  const rootName = 'UBT-B001-P001-CUMULATIVE';
+  const root = join(work, rootName);
+  const files: Record<string, string> = {
+    'README.md': '# 使用说明\n',
+    'release-note.md': '# 补丁发布说明 UBT-B001-P001\n',
+    'packages/deb/demo_1.0-2_amd64.deb': 'deb-fixture',
+    'repo/deb/Packages': 'Package: demo\nVersion: 1.0-2\nArchitecture: amd64\nFilename: packages/deb/demo_1.0-2_amd64.deb\n\n',
+    'repo/deb/Release': 'Origin: Ubuntu\nLabel: UBT-B001-P001\nSuite: offline\nCodename: B001\nArchitectures: amd64\n',
+    'scripts/precheck.sh': '#!/usr/bin/env bash\nset -euo pipefail\necho precheck\n',
+    'scripts/backup.sh': '#!/usr/bin/env bash\nset -euo pipefail\necho backup\n',
+    'scripts/install.sh': '#!/usr/bin/env bash\nset -euo pipefail\necho install\n',
+    'scripts/verify.sh': '#!/usr/bin/env bash\nset -euo pipefail\necho verify\n',
+    'scripts/rollback.sh': '#!/usr/bin/env bash\nset -euo pipefail\necho rollback\n',
+    'security/cve-list.json': JSON.stringify({ patch_id: 'UBT-B001-P001', os_family: 'deb', vulnerabilities: [] }),
+    'security/advisory.json': JSON.stringify({ patch_id: 'UBT-B001-P001', os_family: 'deb', advisories: [] }),
+    'security/sbom.json': JSON.stringify({ bomFormat: 'CycloneDX', components: [] }),
+    'metadata/source-versions.json': JSON.stringify({
+      patch_id: 'UBT-B001-P001', os_family: 'deb', baseline: 'B001', target_version: 'P001', supported_sources: ['B000'],
+    }),
+    'metadata/target-packages.list': 'demo|amd64|1.0-2\n',
+    'policy/compatibility-matrix.json': JSON.stringify({ patch_id: 'UBT-B001-P001' }),
+    'policy/service-restart.json': JSON.stringify({ patch_id: 'UBT-B001-P001' }),
+    'policy/rollback-policy.json': JSON.stringify({ patch_id: 'UBT-B001-P001' }),
+  };
+  try {
+    for (const [rel, content] of Object.entries(files)) {
+      const full = join(root, rel);
+      mkdirSync(join(full, '..'), { recursive: true });
+      writeFileSync(full, content);
+    }
+    const list = (rel: string): string[] => readdirSync(join(root, rel)).flatMap((name) => {
+      const childRel = `${rel}/${name}`;
+      return statSync(join(root, childRel)).isDirectory() ? list(childRel) : [childRel];
+    });
+    const protectedFiles = ['packages', 'repo', 'scripts', 'security', 'metadata'].flatMap(list).sort();
+    const sums = protectedFiles.map((rel) => `${createHash('sha256').update(readFileSync(join(root, rel))).digest('hex')}  ${rel}`).join('\n') + '\n';
+    writeFileSync(join(root, 'SHA256SUMS'), sums);
+    const manifest = {
+      patch_id: 'UBT-B001-P001',
+      patch_name: '演示补丁',
+      patch_type: 'cumulative',
+      baseline: 'B001',
+      target_version: 'P001',
+      os_family: 'deb',
+      os_name: 'Ubuntu',
+      os_version: '24.04 LTS',
+      architecture: 'amd64',
+      package_manager: 'apt',
+      package_dir: 'packages/deb',
+      repo_dir: 'repo/deb',
+      supported_products: ['V1.0.0'],
+      source_versions_file: 'metadata/source-versions.json',
+      target_packages_file: 'metadata/target-packages.list',
+      checksum_file: 'SHA256SUMS',
+      checksum_file_sha256: createHash('sha256').update(sums).digest('hex'),
+      reboot_required: false,
+      rollback_supported: true,
+      package_count: 1,
+      fixed_cve_count: 0,
+      release_date: '2026-12-15',
+    };
+    writeFileSync(join(root, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+    writeFileSync(join(root, 'manifest.sig'), 'fixture-signature');
+    const out = join(work, 'patch.tar.gz');
+    execFileSync('bash', ['-c', `tar --mtime=@0 --owner=0 --group=0 --numeric-owner --sort=name -cf - -C "${work}" "${rootName}" | gzip -n -9 > "${out}"`]);
+    return readFileSync(out);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
 
 function standardCoverageReport(note = '- 已覆盖目标漏洞') {
   return `${COVERAGE_TEMPLATE_MARKER}
@@ -843,8 +918,9 @@ test('managed patch releases require two independent clean scans and the install
   assert.doesNotMatch(text, /<img src=x>|192\.168\.200\.102/);
   const patchFile = 'fix.tar.gz';
   const patch = join(folder, 'patches', patchFile);
-  writeFileSync(patch, 'fixture');
-  const hash = createHash('sha256').update('fixture').digest('hex');
+  const patchBytes = standardPatchBytes();
+  writeFileSync(patch, patchBytes);
+  const hash = createHash('sha256').update(patchBytes).digest('hex');
   const coverageName = '补丁覆盖与阻塞报告-v1.md';
   const writeCoverage = () => writeFileSync(join(folder, 'reports', coverageName),
     standardCoverageReport('- 已覆盖本次高危与中危漏洞'));
@@ -900,7 +976,7 @@ test('managed patch releases require two independent clean scans and the install
   assert.equal(progress.artifacts.reports.length, finalSummary.reports.length + 1);
   writeFileSync(patch, 'modified');
   assert.equal((await post('release', payload)).status, 409);
-  writeFileSync(patch, 'fixture');
+  writeFileSync(patch, standardPatchBytes());
   assert.equal((await post('release', payload)).status, 200);
 });
 
@@ -945,8 +1021,9 @@ test('patch coverage report gates patch install and review rework rolls back to 
   run('report');
   const patchFile = 'fix.tar.gz';
   const patch = join(folder, 'patches', patchFile);
-  writeFileSync(patch, 'fixture');
-  const hash = createHash('sha256').update('fixture').digest('hex');
+  const patchBytes = standardPatchBytes();
+  writeFileSync(patch, patchBytes);
+  const hash = createHash('sha256').update(patchBytes).digest('hex');
   const reportName = '补丁覆盖与阻塞报告-v1.md';
   const reportPath = join(folder, 'reports', reportName);
   assert.throws(() => run('package', patchFile, hash), /补丁覆盖与阻塞报告/);
@@ -981,8 +1058,9 @@ test('patch coverage report gates patch install and review rework rolls back to 
   assert.equal(afterRework.versionSummaries.find((v: { versionId: string }) => v.versionId === versionId)
     .coverageReport, undefined);
 
-  writeFileSync(patch, 'fixture2');
-  const hash2 = createHash('sha256').update('fixture2').digest('hex');
+  const patchBytes2 = standardPatchBytes();
+  writeFileSync(patch, patchBytes2);
+  const hash2 = createHash('sha256').update(patchBytes2).digest('hex');
   writeFileSync(reportPath, standardCoverageReport('- 已补充 libssl3 依赖包'));
   assert.equal(run('package', patchFile, hash2, reportName).next, 'coverage');
   const accept = await post('workflow/patch-review', { ...ids, action: 'accept' });
@@ -1101,8 +1179,9 @@ test('workflow status syncs live progress messages and completes on release', as
 
   const patchFile = 'fix.tar.gz';
   const patch = join(folder, 'patches', patchFile);
-  writeFileSync(patch, 'fixture');
-  const hash = createHash('sha256').update('fixture').digest('hex');
+  const patchBytes = standardPatchBytes();
+  writeFileSync(patch, patchBytes);
+  const hash = createHash('sha256').update(patchBytes).digest('hex');
   const coverageName = '补丁覆盖与阻塞报告-v1.md';
   writeFileSync(join(folder, 'reports', coverageName), standardCoverageReport('- 已覆盖目标漏洞'));
   assert.equal(run('package', patchFile, hash, coverageName).next, 'coverage');
@@ -1634,8 +1713,9 @@ test('remediation dashboard snapshot is built from full raw scans and isolated p
   assert.equal(scan(runA, folderA, 'baseline', '31', baselineFindings).next, 'report');
   runA('report');
   const patchFile = 'fix-demo.tar.gz';
-  writeFileSync(join(folderA, 'patches', patchFile), 'fixture');
-  const hash = createHash('sha256').update('fixture').digest('hex');
+  const patchBytes = standardPatchBytes();
+  writeFileSync(join(folderA, 'patches', patchFile), patchBytes);
+  const hash = createHash('sha256').update(patchBytes).digest('hex');
   const coverageName = '补丁覆盖与阻塞报告-v1.md';
   writeFileSync(join(folderA, 'reports', coverageName), standardCoverageReport('- 已覆盖目标漏洞'));
   assert.equal((runA('package', patchFile, hash, coverageName) as { next: string }).next, 'coverage');

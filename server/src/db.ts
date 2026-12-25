@@ -21,6 +21,8 @@ import type {
 const PROJECT_COLUMNS: Array<[string, string]> = [
   ['product', "TEXT NOT NULL DEFAULT ''"],
   ['version', "TEXT NOT NULL DEFAULT ''"],
+  ['baseline_version', "TEXT NOT NULL DEFAULT ''"],
+  ['hardware_model', "TEXT NOT NULL DEFAULT ''"],
   ['status', "TEXT NOT NULL DEFAULT 'in_progress'"],
   ['team', "TEXT NOT NULL DEFAULT ''"],
   ['owner', "TEXT NOT NULL DEFAULT ''"],
@@ -44,6 +46,8 @@ export interface ProjectWriteInput {
   name?: string;
   product?: string;
   version?: string;
+  baselineVersion?: string;
+  hardwareModel?: string;
   status?: string;
   team?: string;
   owner?: string;
@@ -68,6 +72,8 @@ export interface ProjectInsertRow {
   name: string;
   product: string;
   version: string;
+  baselineVersion?: string;
+  hardwareModel?: string;
   status: string;
   team: string;
   owner: string;
@@ -491,11 +497,11 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO portal_projects
-          (id, user_id, name, product, version, status, team, owner, plan_due_at, blocker_reason,
+          (id, user_id, name, product, version, baseline_version, hardware_model, status, team, owner, plan_due_at, blocker_reason,
            lifecycle_status, completed_at, pending_tasks, description, pipeline_stage,
            stage_updated_at, env_name, test_env_url, ssh_username, ssh_password, env_remark,
            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         row.id,
@@ -503,6 +509,8 @@ export class Store {
         row.name,
         row.product,
         row.version,
+        row.baselineVersion ?? '',
+        row.hardwareModel ?? '',
         row.status,
         row.team,
         row.owner,
@@ -546,6 +554,8 @@ export class Store {
       ['name', 'name'],
       ['product', 'product'],
       ['version', 'version'],
+      ['baselineVersion', 'baseline_version'],
+      ['hardwareModel', 'hardware_model'],
       ['status', 'status'],
       ['team', 'team'],
       ['owner', 'owner'],

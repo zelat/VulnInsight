@@ -23,7 +23,8 @@ interface ProjectFormDialogProps {
 interface FormState {
   name: string;
   product: string;
-  version: string;
+  baselineVersion: string;
+  hardwareModel: string;
 
   team: string;
   owner: string;
@@ -40,7 +41,8 @@ interface FormState {
 const EMPTY_FORM: FormState = {
   name: '',
   product: '',
-  version: '',
+  baselineVersion: '',
+  hardwareModel: '',
 
   team: '',
   owner: '',
@@ -58,7 +60,8 @@ function formFromProject(project: OwnerProjectDto): FormState {
   return {
     name: project.name,
     product: project.product,
-    version: project.version,
+    baselineVersion: project.baselineVersion ?? '',
+    hardwareModel: project.hardwareModel ?? '',
 
     team: project.team,
     owner: project.owner,
@@ -113,7 +116,8 @@ export function ProjectFormDialog({
     const payload: ProjectWritePayload = {
       name,
       product: form.product.trim(),
-      version: form.version.trim(),
+      baselineVersion: form.baselineVersion.trim(),
+      hardwareModel: form.hardwareModel.trim(),
 
       team: form.team.trim(),
       owner: form.owner.trim(),
@@ -182,20 +186,28 @@ export function ProjectFormDialog({
                 required
               />
             </Field>
-            <Field label="产品">
+            <Field label="系统基线">
               <Input
                 value={form.product}
                 onChange={(event) => update('product', event.target.value)}
-                placeholder="例如：VulnSight 扫描引擎"
+                placeholder="例如：Ubuntu 24.04 LTS 系统基线"
                 maxLength={100}
               />
             </Field>
-            <Field label="产品版本号">
+            <Field label="基线版本号">
               <Input
-                value={form.version}
-                onChange={(event) => update('version', event.target.value)}
+                value={form.baselineVersion}
+                onChange={(event) => update('baselineVersion', event.target.value)}
                 placeholder="例如：v1.0.0"
-                maxLength={50}
+                maxLength={100}
+              />
+            </Field>
+            <Field label="硬件型号">
+              <Input
+                value={form.hardwareModel}
+                onChange={(event) => update('hardwareModel', event.target.value)}
+                placeholder="例如：华为 TaiShan 2280"
+                maxLength={100}
               />
             </Field>
             <Field label="产品负责人">

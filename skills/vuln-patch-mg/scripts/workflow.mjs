@@ -4,6 +4,7 @@ import { isIP } from 'node:net';
 import { basename, join, resolve } from 'node:path';
 import { render } from './report.mjs';
 import { TEMPLATE_MARKER, validateCoverageReport } from './coverage-report.mjs';
+import { validatePackage } from './patch-package.mjs';
 
 const [dir, action, arg, digest, reportArg] = process.argv.slice(2);
 if (!dir || !action) throw Error('需要当前版本目录和操作');
@@ -37,6 +38,10 @@ async function verifyPackage(name, expected) {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(path)) hash.update(chunk);
   check(hash.digest('hex') === expected, '补丁校验失败');
+  const validation = validatePackage(path);
+  if (!validation.valid) {
+    throw Error(`补丁包不符合标准（manifest/脚本/安全元数据/校验和等）：${validation.errors.slice(0, 5).join('；')}`);
+  }
 }
 
 function verifyCoverageReport(name) {

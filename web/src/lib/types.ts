@@ -7,6 +7,8 @@ export interface ProjectDto {
   name: string;
   product: string;
   version: string;
+  baselineVersion?: string;
+  hardwareModel?: string;
   status: string;
   team: string;
   owner: string;

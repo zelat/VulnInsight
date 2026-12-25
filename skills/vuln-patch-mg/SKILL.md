@@ -28,9 +28,9 @@ description: 管理 VulnInsight 当前版本测试环境的 Nessus 漏洞扫描�
    - 验收标准：`report` 命令校验通过，初扫原始结果及报告文件哈希与 `reports.baseline` 记录一致；报告可正常打开，日期、工具、扫描 ID、目标、等级统计与原始明细完全一致，无遗漏、无截断、无手工补零或篡改；待修复项与修复版本/建议已明确。报告缺失、内容不一致或证据不完整时不得执行 `report` 进入制包，须按 `next` 重新扫描并重新验收。
 
 3. **补丁制作**
-   - 准入条件：节点 2 已通过验收且 `next=package`；已从目标核实 Ubuntu 22.04/24.04/26.04 LTS（amd64）版本、dpkg 架构、已安装软件包及版本和 APT 策略；已准备可联网的一次性同一基线构建克隆及所需软件源；已依据分析报告确定待修复漏洞、组件路径与修复版本清单。
-   - 输出交付物：新生成的离线包 `patches/ubuntu<版本>_amd64_security_patches_*.tar.gz`（含 `install.sh`、`packages/*.deb`、platform 标识）；归档内容清单、SHA-256 及试装检查记录；补丁覆盖说明（明确未覆盖的内核、配置项及其他发现）；由标准模板 `assets/补丁覆盖与阻塞报告模板.md` 渲染生成的 `reports/补丁覆盖与阻塞报告-<版本号>.md`；执行 `package 文件名 SHA256 报告文件名` 后 `.vuln-patch-mg.json` 中的 `patch.name`、`patch.hash`、`coverageReport`、`patchReview` 及 `next=coverage`。
-   - 验收标准：归档为本次新建且不复用旧归档；platform 与目标系统一致；`install.sh` 与 `packages/*.deb` 完整，包名、版本、架构经 `dpkg-deb` 逐条与基线修复版本核对并覆盖待修复项；SHA-256 与 `package` 校验一致；在相同基线离线克隆上试装通过（依赖、桌面组件新增、软件移除及 `dpkg --audit` 检查无异常）；补丁覆盖与阻塞报告必须带标准模板标识并通过 `coverage-report.mjs validate` 校验，章节、表格、基本信息字段与标准模板完全一致且无未解析占位符；执行 `package` 成功且 `next=coverage`。存在缺失索引、下载失败、空包、无升级项或覆盖不足时，记录原因并停留在本节点，不得开始安装或复扫；完成 `package` 后等待用户在确认弹窗中确认接收，不得提前执行 `install`。
+   - 准入条件：节点 2 已通过验收且 `next=package`；已从目标核实 Ubuntu 22.04/24.04/26.04 LTS（amd64/arm64）版本、dpkg 架构、已安装软件包及版本和 APT 策略；已准备可联网的一次性同一基线构建克隆及所需软件源；已依据分析报告确定待修复漏洞、组件路径与修复版本清单；已完整阅读标准 `references/补丁包交付规范.md`，并准备 `patch-standard.json`（含 `patch_id`、`patch_name`、`patch_type`、`baseline`、`target_version`、`os_version`、`architecture`、`supported_products`、`supported_sources`、`vulnerabilities`、`advisories`、`reboot_required`、`rollback_supported`、`release_date` 等）。
+   - 输出交付物：按《OS 离线安全补丁包交付规范（Ubuntu）》新生成的标准离线包 `patches/UBT-<基线>-<目标>-<CUMULATIVE|SECURITY-ONLY|HOTFIX>.tar.gz`，根目录同名且必须完整包含 `manifest.json`、`manifest.sig`、`SHA256SUMS`、`README.md`、`release-note.md`、`scripts/{precheck,backup,install,verify,rollback}.sh`、`security/{cve-list,sbom,advisory}.json`、`metadata/{source-versions.json,target-packages.list}`、`policy/{compatibility-matrix,service-restart,rollback-policy}.json`、`packages/deb/*.deb`、`repo/deb/{Packages,Packages.gz,Release}`；标准校验输出（`patch-package.mjs validate`）；试装/验收入口记录（`scripts/precheck.sh`、`scripts/backup.sh`、`scripts/install.sh`、`scripts/verify.sh` 输出与 `verification_status=passed`）；归档内容清单、SHA-256 及补丁覆盖说明（明确未覆盖的内核、配置项及其他发现）；由标准模板 `assets/补丁覆盖与阻塞报告模板.md` 渲染生成的 `reports/补丁覆盖与阻塞报告-<版本号>.md`；执行 `package 文件名 SHA256 报告文件名` 后 `.vuln-patch-mg.json` 中的 `patch.name`、`patch.hash`、`coverageReport`、`patchReview` 及 `next=coverage`。
+   - 验收标准：归档为本次新建且不复用旧归档；输出包必须通过 `node "$SKILL/scripts/patch-package.mjs" validate <归档路径>`（`valid=true`，无 errors）；根目录命名、必填文件、manifest 全字段、`manifest.checksum_file_sha256`、`SHA256SUMS` 全量覆盖与哈希、`manifest.sig` 非占位（交付前由企业发布渠道用公钥完成验签）均符合标准；`target-packages.list`、deb 文件、`manifest.package_count`、`fixed_cve_count`、cve-list 一致；`repo/deb/Packages`、`Packages.gz`、`Release` 完整；`scripts/install.sh` 等五个标准脚本无未解析占位符且 `install.sh` 禁止使用 `apt-get upgrade/dist-upgrade`、必须按 `target-packages.list` 精确版本安装；不得包含内核补丁包；全部 deb 包名、版本、架构经 `dpkg-deb` 逐条与基线修复版本核对并覆盖待修复项；SHA-256 与 `package` 校验一致；在相同基线离线克隆上按标准流程完成 precheck/backup/install/verify 试装通过（依赖、桌面组件新增、软件移除、`dpkg --audit` 无异常且 verify 输出 `verification_status=passed`）；补丁覆盖与阻塞报告必须带标准模板标识并通过 `coverage-report.mjs validate` 校验，章节、表格、基本信息字段与标准模板完全一致且无未解析占位符；执行 `package` 成功且 `next=coverage`（`package` 门禁会强制校验标准补丁包结构，旧版非标准归档将被拒绝）。存在缺失索引、下载失败、空包、无升级项或覆盖不足时，记录原因并停留在本节点，不得开始安装或复扫；完成 `package` 后等待用户在确认弹窗中确认接收，不得提前执行 `install`。
 
 4. **补丁覆盖与阻塞报告（强制产出与用户确认节点）**
    - 准入条件：节点 3 已通过验收且 `next=coverage`；已使用标准模板 `assets/补丁覆盖与阻塞报告模板.md` 在 `workspace.reportsDir` 渲染生成报告（文件名包含“补丁覆盖与阻塞报告”，例如 `补丁覆盖与阻塞报告-<版本号>.md`），且 `coverageReport.name`/`coverageReport.hash` 与文件一致；`patchReview.status=pending`。
@@ -38,9 +38,9 @@ description: 管理 VulnInsight 当前版本测试环境的 Nessus 漏洞扫描�
    - 验收标准：报告必须由 `scripts/coverage-report.mjs render` 基于当前标准模板渲染生成，文件为 `.md`/`.markdown`、非空、首行含模板标识、使用标准一级标题，且 `validate` 校验通过（占位符全部解析、章节结构与表格表头完全符合模板），不得使用旧版模板或手工改写模板结构；`package` 校验报告哈希通过且 `next=coverage`；收到用户确认接收后才可执行 `install`；若用户选择指出不足，必须读取 `patchReview.feedback`，重新制作补丁并更新数据后重新渲染报告，再次执行 `package`，再次等待用户确认；不得跳过确认或绕过报告校验。
 
 5. **漏洞修复**
-   - 准入条件：节点 4 已通过验收（`patchReview.status=accepted` 且 `next=install`）；已记录当前测试环境恢复点并确认可回退；目标归档 SHA-256、platform 与补丁覆盖与阻塞报告已校验，具备在测试环境安装补丁的条件。
-   - 输出交付物：测试环境补丁安装记录（归档校验结果、`apt-mark showhold` 变化、桌面组件变更、实际安装版本、`dpkg --audit`、依赖检查、重启记录）；执行 `install 目标归档SHA256` 后 `.vuln-patch-mg.json` 中的 `installed` 记录及 `next=first`。
-   - 验收标准：目标归档 SHA-256、platform 与 `patch` 记录一致，补丁已确认接收且补丁覆盖与阻塞报告有效；归档解压到空目录并成功执行 `bash install.sh`；包版本与依赖检查通过、`dpkg --audit` 无异常、必要重启完成、恢复点保持有效；执行 `install` 校验通过且 `next=first`。部分失败时先修复安装问题，未验证安装成功前不得启动首次复扫。
+   - 准入条件：节点 4 已通过验收（`patchReview.status=accepted` 且 `next=install`）；已记录当前测试环境恢复点并确认可回退；目标归档 SHA-256、标准 manifest/签名/校验和与补丁覆盖与阻塞报告已校验，具备在测试环境安装补丁的条件。
+   - 输出交付物：测试环境补丁安装记录（两层信任校验结果、标准预检查/备份/安装/验证输出、`apt-mark showhold` 变化、桌面组件变更、实际安装版本、`dpkg --audit`、依赖检查、重启记录、`/var/log/vulnsight-patch-verify.json`）；执行 `install 目标归档SHA256` 后 `.vuln-patch-mg.json` 中的 `installed` 记录及 `next=first`。
+   - 验收标准：目标归档 SHA-256 与 `patch` 记录一致且通过标准校验，补丁已确认接收且补丁覆盖与阻塞报告有效；归档解压到空目录，先核对 `SHA256SUMS` 并通过企业公钥验证 `manifest.sig`（两层信任校验），再依次执行 `bash scripts/precheck.sh`、`bash scripts/backup.sh`、`bash scripts/install.sh`、`bash scripts/verify.sh`；所有目标软件包版本与 `metadata/target-packages.list` 完全一致、无失败服务、无未完成 dpkg 事务、无异常 `.dpkg-dist`、`verification_status=passed`（如需重启则按 `policy/service-restart.json` 重启后复验）；恢复点保持有效；执行 `install` 校验通过且 `next=first`。部分失败时先按标准失败处理，必要时 `scripts/rollback.sh` 回滚；未验证安装成功前不得启动首次复扫。
 
 6. **漏洞复扫**
    - 准入条件：按顺序满足以下子门禁，不得跳步或并行：① `next=first`（节点 5 安装验收通过）；② 首次复扫通过验收且 `next=restore`（等待运维恢复）；③ 已取得运维实际恢复确认记录并执行 `restore 确认记录编号` 且 `next=reinstall`；④ 在已恢复环境重新校验并安装同一归档后执行 `reinstall 目标归档SHA256` 且 `next=second`；⑤ `next=second`（恢复重装后复扫）。每次复扫前都必须重新核对策略 4、刷新并回读截止日期 `verified=true`（已配置的发布日/修改日上限均为扫描日前一天，未配置项为 null 不阻塞），并遵守 `product_name + version` 命名规则。
@@ -75,10 +75,11 @@ description: 管理 VulnInsight 当前版本测试环境的 Nessus 漏洞扫描�
 
 > 阶段门禁：仅当 `next=package` 且节点 2 分析报告验收通过后执行；完成归档校验、生成补丁覆盖与阻塞报告并执行 `package 文件名 SHA256 报告文件名` 后 `next=coverage`，等待用户在确认弹窗中确认接收后方可进入节点 4；严禁直接执行 `install`。
 
-1. 从目标核实系统版本、dpkg 架构、已安装软件包及版本。随附脚本仅用于 Ubuntu 22.04、24.04、26.04 LTS（amd64）。在可联网的一次性目标克隆上构建，核对软件清单、架构和 APT 策略。构建机需要系统 python3-apt、可用的本发行版安全更新源，以及附件所需的桌面组件软件源。脚本读取现有 APT 配置和安全索引。使用新的临时构建目录，将本技能 scripts 下的两个脚本一同复制进去。
-2. 在克隆中运行 `bash export_security_patches_ubuntu.sh` 并检查完整日志。它会过滤多类内核包并尝试加入桌面组件。遇到缺失索引、下载失败、空包或无升级项时，分别记录原因；避免复用旧归档。
-3. 对本次 ubuntu<版本>_amd64_security_patches_*.tar.gz 列出归档内容，确认 platform 与目标系统一致，并核对 install.sh 和 packages/*.deb，记录 SHA-256。用 dpkg-deb 读取实际包名、版本和架构，逐条与基线发现的修复版本核对。明确列出未覆盖的内核、配置项及其他发现。先在相同基线的离线克隆上试装，检查依赖、桌面组件新增及软件移除情况。
-4. 补丁覆盖与阻塞报告必须使用唯一标准模板 `assets/补丁覆盖与阻塞报告模板.md` 渲染生成，不得使用旧版模板、不得手写其他格式。步骤如下：
+1. 从目标核实系统版本、dpkg 架构、已安装软件包及版本。标准支持 Ubuntu 22.04、24.04、26.04 LTS（amd64/arm64，同一基线不同架构分别编号交付）。在可联网的一次性目标克隆上构建，核对软件清单、架构和 APT 策略。构建机需要 node、openssl、系统 python3-apt、可用的本发行版安全更新源，以及桌面组件软件源；脚本读取现有 APT 配置和安全索引。标准规范见 `references/补丁包交付规范.md`，构建与校验脚本为 `scripts/export_security_patches_ubuntu.sh`、`scripts/patch-package.mjs`，标准脚本模板位于 `assets/patch-scripts/`，运行时保持本技能目录完整（含 assets）即可，无需手工复制脚本。
+2. 在版本目录（reports/patches 之外的临时位置）编写 `patch-standard.json`，内容须来自本次真实证据：`patch_id`（`UBT-<基线>-<目标>`，如 `UBT-B001-P004`）、`patch_name`、`patch_type`（`cumulative|security-only|hotfix`）、`baseline`、`target_version`、`os_name`（Ubuntu）、`os_version`、`architecture`（amd64/arm64）、`supported_products`、`supported_sources`（允许升级来源版本，非空）、`vulnerabilities`（每项含 `cve_id`、`severity`、`status`、`advisory_id`、`affected_packages`、`fixed_packages`、`component_path`）、`advisories`、`reboot_required`、`rollback_supported`、`release_date`、`support_contact`，以及可选的 `sbom`、`policy`、`known_issues`、`alternative_patches`。设置 `PATCH_SIGNING_KEY`（企业签名 PEM 私钥，用于生成 `manifest.sig`；禁止把私钥放入补丁包），可选 `PATCH_GPG_KEY_ID` 对 `repo/deb/Release` 生成 `InRelease`/`Release.gpg`；交付前由发布渠道用公钥核验签名。
+3. 在克隆中执行 `bash "$SKILL/scripts/export_security_patches_ubuntu.sh" <patch-standard.json>` 并检查完整日志。脚本会过滤内核包、加入桌面组件，并按标准生成目录结构、manifest、离线仓库索引、安全元数据、策略、README、release-note、五个标准脚本、`SHA256SUMS` 与签名，最后自动执行标准校验；遇到缺失索引、下载失败、空包、无升级项或校验失败时，分别记录原因并停止，避免复用旧归档。
+4. 对本次 `UBT-<基线>-<目标>-<TYPE>.tar.gz` 执行 `node "$SKILL/scripts/patch-package.mjs" validate <归档路径>` 必须返回 `[VALID]`；核对 `manifest.json`、`SHA256SUMS`、`manifest.sig`、`metadata/target-packages.list` 与 `packages/deb/*.deb`，记录 SHA-256；用 `dpkg-deb` 读取实际包名、版本和架构，逐条与基线发现的修复版本核对。明确列出未覆盖的内核、配置项及其他发现。先在相同基线的离线克隆上试装：解压后先通过企业公钥完成 `manifest.sig` 验签（两层信任校验），再依次执行 `bash scripts/precheck.sh`、`bash scripts/backup.sh`、`bash scripts/install.sh`、`bash scripts/verify.sh`，检查依赖、桌面组件新增、软件移除、`dpkg --audit` 与 `verification_status`，并保留日志与结果 JSON。
+5. 补丁覆盖与阻塞报告必须使用唯一标准模板 `assets/补丁覆盖与阻塞报告模板.md` 渲染生成，不得使用旧版模板、不得手写其他格式。步骤如下：
    - 先执行 `node "$SKILL/scripts/coverage-report.mjs" schema`，读取模板要求的顶层变量、循环字段与必需章节/表格。
    - 将本次真实制包与试装证据整理为 JSON 数据文件（保存在版本目录 reports 与 patches 以外的临时位置），必须提供 `schema` 返回的全部顶层占位符，并为 `PACKAGES`、`USNS`、`UNCOVERED_USNS`、`APP_COMPONENTS` 提供对象数组（字段名与 `schema` 一致）；不得编造或留空任何字段，无对应内容时填写明确结论文本（如“无”）。
    - 执行 `node "$SKILL/scripts/coverage-report.mjs" render <数据JSON路径> "<workspace.reportsDir>/补丁覆盖与阻塞报告-<版本号>.md"`，脚本会校验占位符解析、章节结构与表格表头并输出 SHA-256；随后执行 `node "$SKILL/scripts/coverage-report.mjs" validate "<报告路径>"`，必须返回 `valid=true`。
@@ -97,9 +98,9 @@ description: 管理 VulnInsight 当前版本测试环境的 Nessus 漏洞扫描�
 
 > 阶段门禁：节点 4 确认接收且节点 5 安装验收通过（`next=first`）后才能开始节点 6；复扫必须按“首次复扫 → 运维恢复确认（`restore`）→ 恢复后重装（`reinstall`）→ 第二次复扫”顺序执行，禁止跳过、颠倒或并行；任一轮 `blocking>0` 时回到节点 3 重新制包并按顺序重做节点 4、5、6。
 
-1. 在当前测试环境核实恢复点，校验目标上归档的 SHA-256 和 platform，解压到空目录并运行 bash install.sh。记录 apt-mark showhold 变化、桌面组件、安装版本、dpkg --audit、依赖检查和必要的重启。部分失败时先修复安装问题。确认安装成功后执行 `install 目标归档SHA256`，按上述步骤完成 first。
+1. 在当前测试环境核实恢复点，校验目标上归档的 SHA-256，并执行标准校验；解压到空目录，先按标准顺序完成两层信任校验（`sha256sum -c SHA256SUMS` 与企业公钥验证 `manifest.sig`），再依次运行 `bash scripts/precheck.sh`、`bash scripts/backup.sh`、`bash scripts/install.sh`、`bash scripts/verify.sh`。记录 apt-mark showhold 变化、桌面组件、安装版本、dpkg --audit、依赖检查、重启处理和 verify 输出（`verification_status=passed`）。部分失败时先按标准失败处理或使用 `bash scripts/rollback.sh <backup_dir>` 回滚。确认安装成功后执行 `install 目标归档SHA256`，按上述步骤完成 first。
 2. first 通过后通知负责的运维工程师，写明项目、版本、目标、恢复点、首次报告和请求恢复到初始状态。使用已授权的联系人和渠道；缺少渠道时输出待发送通知并停在 restore。收到运维实际恢复确认，核对主机和基线后执行 `restore 确认记录编号`。等待期间不得自行重置或开始第二次验证。
-3. 在已恢复环境重新校验并安装首次使用的同一离线包，重复安装检查后执行 `reinstall 目标归档SHA256`，按上述步骤完成 second。任一次发现中危、高危或严重漏洞时回到制包，更新补丁后须重做两轮。
+3. 在已恢复环境重新校验并安装首次使用的同一标准离线包，重复标准预检查/备份/安装/验证与两层信任校验后执行 `reinstall 目标归档SHA256`，按上述步骤完成 second。任一次发现中危、高危或严重漏洞时回到制包，更新补丁并重新通过标准校验后须重做两轮。
 
 ## 流程节点 7：发布
 

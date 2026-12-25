@@ -50,7 +50,9 @@ function ProjectInfo({ project, onEditEnvironment }: { project: OwnerProjectDto;
         <span className="text-xs text-muted-foreground">处理状态　{projectStatusLabel(project.status)}</span>
       </Heading>
       <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3">
-        <Field wide label="产品">{project.product}</Field>
+        <Field wide label="系统基线">{project.product}</Field>
+        <Field label="基线版本号">{project.baselineVersion}</Field>
+        <Field label="硬件型号">{project.hardwareModel}</Field>
         <Field label="运维负责人">{project.owner}</Field>
         <Field label="产品负责人">{project.team || '未分配'}</Field>
         <Field label="创建时间">{formatDateTime(project.createdAt)}</Field>

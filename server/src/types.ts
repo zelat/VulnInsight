@@ -100,6 +100,8 @@ export interface ProjectRow {
   name: string;
   product: string;
   version: string;
+  baseline_version: string;
+  hardware_model: string;
   status: string;
   team: string;
   owner: string;
@@ -127,6 +129,8 @@ export interface ProjectDto {
   name: string;
   product: string;
   version: string;
+  baselineVersion?: string;
+  hardwareModel?: string;
   status: string;
   team: string;
   owner: string;

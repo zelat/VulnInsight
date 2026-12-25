@@ -27,6 +27,8 @@ const DELAYED_PROJECT: ProjectDto = {
   name: '延期项目',
   product: 'VulnSight 扫描引擎',
   version: 'v2.1',
+  baselineVersion: 'Ubuntu 24.04 LTS 基线',
+  hardwareModel: '华为 TaiShan 2280',
   status: 'in_progress',
   team: '安全研发组',
   owner: '李静',
@@ -992,15 +994,23 @@ describe('VulnSight app', () => {
     expect(within(dialog).getByText('产品负责人')).toBeTruthy();
     expect(within(dialog).getByText('运维负责人')).toBeTruthy();
     expect(within(dialog).queryByText('阻塞/延期原因')).toBeNull();
+    expect(within(dialog).queryByText('产品')).toBeNull();
+    expect(within(dialog).queryByLabelText('产品版本号')).toBeNull();
     fireEvent.change(
       dialog.querySelector('input[placeholder="例如：支付网关安全加固"]')!,
       { target: { value: '新项目A' } },
     );
-    fireEvent.change(within(dialog).getByLabelText('产品版本号'), { target: { value: 'v3.0.0' } });
+    fireEvent.change(within(dialog).getByLabelText('系统基线'), { target: { value: 'Ubuntu 24.04 LTS 系统基线' } });
+    fireEvent.change(within(dialog).getByLabelText('基线版本号'), { target: { value: 'v3.0.0' } });
+    fireEvent.change(within(dialog).getByLabelText('硬件型号'), { target: { value: '华为 TaiShan 2280' } });
     fireEvent.click(screen.getByRole('button', { name: '创建项目' }));
     expect(await screen.findByText('新项目A')).toBeTruthy();
     const createCall = mock.mock.calls.find(([input]) => String(input) === '/api/user/projects/create');
-    expect(JSON.parse(String(createCall![1]!.body)).version).toBe('v3.0.0');
+    const createBody = JSON.parse(String(createCall![1]!.body));
+    expect(createBody.product).toBe('Ubuntu 24.04 LTS 系统基线');
+    expect(createBody.baselineVersion).toBe('v3.0.0');
+    expect(createBody.hardwareModel).toBe('华为 TaiShan 2280');
+    expect(createBody.version).toBeUndefined();
 
     fireEvent.click(screen.getByRole('link', { name: 'Dashboard' }));
     expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeTruthy();
@@ -1305,6 +1315,13 @@ describe('VulnSight app', () => {
     expect(screen.queryByText('暂无产品版本')).toBeNull();
     expect(screen.getByText('产品负责人')).toBeTruthy();
     expect(screen.getByText('运维负责人')).toBeTruthy();
+    expect(screen.getByText('系统基线')).toBeTruthy();
+    expect(screen.getByText('VulnSight 扫描引擎')).toBeTruthy();
+    expect(screen.queryByText('产品版本号')).toBeNull();
+    expect(screen.getByText('基线版本号')).toBeTruthy();
+    expect(screen.getByText('Ubuntu 24.04 LTS 基线')).toBeTruthy();
+    expect(screen.getByText('硬件型号')).toBeTruthy();
+    expect(screen.getByText('华为 TaiShan 2280')).toBeTruthy();
     for (const label of ['计划完成', '产品版本', '待处理任务', '负责团队', '负责人']) {
       expect(screen.queryByText(label)).toBeNull();
     }
