@@ -18,11 +18,8 @@ const steps: Record<string, [PipelineStage, string]> = {
   package: ['patch_dev', '等待制作离线补丁包'],
   coverage: ['patch_review', '补丁制作完成，请确认补丁覆盖与阻塞报告'],
   install: ['patch_install', '等待在测试环境安装补丁'],
-  first: ['vuln_verify', '等待首次复扫'],
-  restore: ['vuln_verify', '首次复扫通过，等待运维确认恢复初始环境'],
-  reinstall: ['vuln_verify', '等待在恢复后的环境重新安装同一补丁包'],
-  second: ['vuln_verify', '等待第二次复扫'],
-  ready: ['vuln_verify', '两次复扫均无中危及以上漏洞，可以发布'],
+  first: ['vuln_verify', '等待漏洞复扫'],
+  ready: ['vuln_verify', '漏洞复扫无中危及以上漏洞，可以发布'],
 };
 
 type Scan = {
@@ -44,13 +41,11 @@ interface State {
   scanId?: string;
   versionId: string;
   target: string;
-  reports: { baseline: Scan; first: Scan; second: Scan };
+  reports: { baseline: Scan; first: Scan; second?: Scan };
   patch?: { name: string; hash: string };
   coverageReport?: CoverageReportRecord;
   patchReview?: PatchReviewRecord;
-  installed: Installation;
-  restoration: { at: string; reference: string };
-  reinstalled: Installation;
+  installed?: Installation;
 }
 
 const COVERAGE_REPORT_MARKER = '<!-- vuln-patch-mg:coverage-report-template:v1.0 -->';
@@ -121,13 +116,13 @@ export function workflowCoverageReportName(root: string, project: ProjectRow, ve
 }
 
 export function workflowReportNames(root: string, project: ProjectRow, versionId: string) {
-  const names: Partial<Record<'baseline' | 'first' | 'second', string>> = {};
+  const names: Partial<Record<'baseline' | 'first', string>> = {};
   const path = join(versionDir(root, project.id, versionId), '.vuln-patch-mg.json');
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat?.isFile()) return names;
   try {
     const state = JSON.parse(readFileSync(path, 'utf8')) as { reports?: Record<string, { name?: unknown }> };
-    for (const key of ['baseline', 'first', 'second'] as const) {
+    for (const key of ['baseline', 'first'] as const) {
       const name = state.reports?.[key]?.name;
       if (typeof name === 'string' && name) names[key] = name;
     }
@@ -145,7 +140,7 @@ function ingestedScanReady(
   records?: ScanRecordDto[],
 ) {
   if (!scan?.valid || !scan.id || !scan.name || !scan.raw || !scan.rawHash) return false;
-  if (!/^\.vuln-patch-mg-raw\/(baseline|first|second)-\d+\.json$/.test(scan.raw)) return false;
+  if (!/^\.vuln-patch-mg-raw\/(baseline|first)-\d+\.json$/.test(scan.raw)) return false;
   if (!/^[a-f0-9]{64}$/.test(scan.rawHash) || !/^[a-f0-9]{64}$/.test(scan.hash)) return false;
   const versionRoot = versionDir(root, project.id, versionId);
   const rawPath = join(versionRoot, scan.raw);
@@ -191,7 +186,7 @@ export function patchWorkflow(
     const step = steps[state.next];
     if (!step) return blocked('流程步骤无效，请核实后继续');
     const [stage, message] = step;
-    const { baseline, first, second } = state.reports;
+    const { baseline, first } = state.reports;
     const review = reviewOf(state);
     const coverage = validateCoverageState(root, project, versionId, state);
     const extras = {
@@ -235,7 +230,7 @@ export function patchWorkflow(
       }
       return { ready: false, stage: 'patch_review' as const, message: '补丁制作完成，请确认接收当前补丁或指出不足', ...extras };
     }
-    if (['install', 'first', 'restore', 'reinstall', 'second'].includes(state.next)) {
+    if (['install', 'first'].includes(state.next)) {
       if (!coverage.valid) {
         return {
           ready: false,
@@ -254,9 +249,9 @@ export function patchWorkflow(
       }
     }
     if (state.next !== 'ready') {
-      const last = second ?? first ?? baseline;
+      const last = first ?? baseline;
       if (last && !last.valid) return { ready: false, stage, message: '扫描覆盖未核实，请重新扫描', ...extras };
-      if (state.next === 'package' && (second ?? first)?.blocking > 0) {
+      if (state.next === 'package' && first?.blocking > 0) {
         return { ready: false, stage, message: '复扫仍有中危及以上漏洞，请重新制包并验证', ...extras };
       }
       if (state.next === 'package' && state.patchReview?.status === 'rework') {
@@ -273,23 +268,21 @@ export function patchWorkflow(
     if (!coverage.valid || state.patchReview?.status !== 'accepted' || state.patchReview.patch !== state.patch?.name) {
       return blocked('缺少已确认的补丁覆盖与阻塞报告');
     }
-    const scans = [baseline, first, second];
-    if (new Set(scans.map(s => s.id)).size !== 3 || scans.some(s => !s.valid || !s.id || !(s.ended >= s.started)) ||
-        first.blocking !== 0 || second.blocking !== 0) return blocked('需要两次独立且无中危及以上漏洞的有效复扫');
-    const { patch, installed, restoration, reinstalled } = state;
+    const scans = [baseline, first];
+    if (new Set(scans.map(s => s.id)).size !== 2 || scans.some(s => !s.valid || !s.id || !(s.ended >= s.started)) ||
+        first.blocking !== 0) return blocked('需要一次独立且无中危及以上漏洞的有效复扫');
+    const { patch, installed } = state;
     const seconds = (date: string) => Math.floor(Date.parse(date) / 1000) * 1000;
-    if (!patch || !installed || !restoration || !restoration.reference.trim() || !reinstalled) {
-      return blocked('安装、恢复或复扫记录不完整');
+    if (!patch || !installed) {
+      return blocked('安装或复扫记录不完整');
     }
-    if (!(baseline.ended <= Date.parse(installed.at) &&
-        seconds(installed.at) <= first.started && first.ended <= Date.parse(restoration.at) &&
-        Date.parse(restoration.at) <= Date.parse(reinstalled.at) && seconds(reinstalled.at) <= second.started)) {
-      return blocked('安装、恢复或复扫顺序不完整');
+    if (!(baseline.ended <= Date.parse(installed.at) && seconds(installed.at) <= first.started)) {
+      return blocked('安装与复扫顺序不完整');
     }
-    if (!/^[a-f0-9]{64}$/.test(patch.hash) || installed.hash !== patch.hash || reinstalled.hash !== patch.hash ||
+    if (!/^[a-f0-9]{64}$/.test(patch.hash) || installed.hash !== patch.hash ||
         sanitizeFileName(patch.name) !== patch.name ||
         !lstatSync(artifactPath(root, project.id, 'patch', patch.name, versionId)).isFile()) {
-      return blocked('两次安装需要同一份离线补丁');
+      return blocked('安装的离线补丁与确认补丁不一致');
     }
     for (const scan of scans) {
       const report = artifactPath(root, project.id, 'report', scan.name, versionId);
@@ -302,7 +295,7 @@ export function patchWorkflow(
           critical + high + medium !== scan.blocking || Date.parse(parsed.startedAt) !== scan.started ||
           Date.parse(parsed.finishedAt) !== scan.ended) return blocked('报告已变更，请重新核实扫描记录');
     }
-    return { ready: true, stage, message, patch, report: second.name, ...extras };
+    return { ready: true, stage, message, patch, report: first.name, ...extras };
   } catch {
     return blocked('流程记录或交付文件不完整，请核实后发布');
   }
@@ -355,7 +348,7 @@ export async function verifyRelease(root: string, project: ProjectRow, versionId
   const flow = patchWorkflow(root, project, versionId);
   if (!flow) return;
   if (!flow.ready || !('patch' in flow)) throw new WorkspaceError(flow.message, 409);
-  if (patch !== flow.patch.name || report !== flow.report) throw new WorkspaceError('请选择已验证的补丁与第二次复扫报告', 409);
+  if (patch !== flow.patch.name || report !== flow.report) throw new WorkspaceError('请选择已验证的补丁与漏洞复扫报告', 409);
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(artifactPath(root, project.id, 'patch', patch, versionId))) hash.update(chunk);
   const current = patchWorkflow(root, project, versionId);

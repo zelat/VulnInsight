@@ -110,8 +110,8 @@ export class WorkflowService {
     ensureProjectWorkspace(this.workspaceRoot, project.id);
     const instruction = action === 'accept'
       ? `用户已确认接收当前补丁「${patchName || '当前补丁'}」及补丁覆盖与阻塞报告，流程已推进至 next=install。` +
-        '请使用 vuln-patch-mg skill 从漏洞修复阶段继续执行后续流程（安装补丁、漏洞复扫、恢复重装复扫与发布准备），' +
-        '不要重新制包或跳过前置校验。'
+        '请使用 vuln-patch-mg skill 从漏洞修复阶段继续执行后续流程（安装补丁、漏洞复扫与发布准备），' +
+        '漏洞修复完成后只需执行一次复扫，不要恢复重装、重复扫描、重新制包或跳过前置校验。'
       : `用户指出当前补丁存在以下不足并补充了缺失内容：\n${feedback.trim()}\n` +
         '流程已回退至补丁制作阶段（next=package）。请使用 vuln-patch-mg skill 重新读取 .vuln-patch-mg.json 中的 ' +
         'patchReview.feedback，重新制作补丁、补充数据并重新渲染补丁覆盖与阻塞报告，执行 package 后等待用户确认，不得提前安装。';

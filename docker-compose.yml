@@ -46,11 +46,14 @@ services:
       NESSUS_SECRET_KEY: "${NESSUS_SECRET_KEY:-}"
       NESSUS_ALLOW_SELF_SIGNED: "${NESSUS_ALLOW_SELF_SIGNED:-}"
       NESSUS_POLICY_ID: "${NESSUS_POLICY_ID:-4}"
+      VI_PORTAL_ORIGIN: "${VI_PORTAL_ORIGIN:-}"
+      DSH_TRUSTED_HOSTS: "${DSH_TRUSTED_HOSTS:-}"
       DSH_HOME: /app/server/data/dsh-sdk
       TZ: "${TZ:-Asia/Shanghai}"
     ports:
-      - "127.0.0.1:${DSH_WEB_PORT:-3081}:${DSH_WEB_PORT:-3081}"
-      - "127.0.0.1:${PORT:-8787}:${PORT:-8787}"
+      # 默认对外暴露；如需仅本机访问可在 .env 设置 PUBLIC_BIND=127.0.0.1
+      - "${PUBLIC_BIND:-0.0.0.0}:${DSH_WEB_PORT:-3081}:${DSH_WEB_PORT:-3081}"
+      - "${PUBLIC_BIND:-0.0.0.0}:${PORT:-8787}:${PORT:-8787}"
     volumes:
       - app-data:/app/server/data
     healthcheck:

@@ -25,7 +25,7 @@ const PHASES = ['baseline', 'first', 'second'] as const;
 type RemediationPhase = (typeof PHASES)[number];
 const PHASE_LABELS: Record<RemediationPhase, string> = {
   baseline: '初次扫描',
-  first: '首次复扫',
+  first: '漏洞复扫',
   second: '恢复重装后复扫',
 };
 

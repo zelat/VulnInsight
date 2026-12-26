@@ -39,7 +39,7 @@ export function LoginPage({ onSuccess, workbench = false }: LoginPageProps) {
           ? await login(username.trim(), password, workbench, reset ? newPassword : undefined)
           : await register(username.trim(), password, workbench);
       if ((workbench || !result.user.isAdmin) && result.workbenchPort) {
-        window.location.replace('http://127.0.0.1:' + result.workbenchPort + '/');
+        window.location.replace(`${window.location.protocol}//${window.location.hostname}:${result.workbenchPort}/`);
         return;
       }
       if (workbench) window.history.replaceState(null, '', '/#/projects');

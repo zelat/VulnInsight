@@ -70,8 +70,14 @@ const childEnv = {
   VI_CONTEXT_MODULE: pathToFileURL(resolve(root, dev ? 'server/src/project-context.ts' : 'server/dist/project-context.js')).href,
   VI_CONTEXT_LOADER: dev ? import.meta.resolve('tsx/esm/api') : '',
   VI_WORKSPACE_ROOT: resolve(root, 'server', setting('WORKSPACE_ROOT')?.trim() || 'data/workspaces'),
-  VI_PORTAL_ORIGIN: 'http://127.0.0.1:' + portal,
+  DSH_WEB_PORT: String(port),
 };
+const portalOrigin = setting('VI_PORTAL_ORIGIN')?.trim();
+if (portalOrigin) childEnv.VI_PORTAL_ORIGIN = portalOrigin;
+const trustedHosts = [...new Set([
+  ...(setting('DSH_TRUSTED_HOSTS') || '').split(/[\s,]+/).filter(Boolean),
+  ...(portalOrigin ? [new URL(portalOrigin).hostname] : []),
+])];
 for (const key of ['DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL']) {
   if (setting(key)) childEnv[key] = setting(key);
 }
@@ -83,6 +89,7 @@ const child = spawn(process.execPath, [
   resolve(root, 'node_modules/@deepseek-ai/dsh/lib/bin.js'),
   'vulnsight', ...patches.flatMap(patch => ['--patch', patch]),
   '--host', '127.0.0.1', '--port', String(port), '--no-open',
+  ...(trustedHosts.length ? ['--trusted-host', ...trustedHosts] : []),
 ], { cwd: workspace, env: childEnv, stdio: 'inherit' });
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));
 child.on('exit', (code, signal) => { process.exitCode = code ?? (signal ? 1 : 0); });

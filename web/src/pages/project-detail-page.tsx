@@ -43,6 +43,7 @@ import type {
 } from '../lib/types';
 import { cn } from '../lib/utils';
 import { navigate } from '../hooks/useHashRoute';
+import { createRequestId } from '../lib/request-id';
 
 export const WORKFLOW_STATUS_POLL_INTERVAL_MS = 5 * 1000;
 const STOP_POLLING_WORKFLOW_STATUSES = new Set<string>(['completed', 'failed', 'cancelled', 'canceled']);
@@ -308,7 +309,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
         });
         const prompt = started.prompt;
         if (!prompt) throw new Error('未生成漏洞处理流程上下文 prompt');
-        const requestId = crypto.randomUUID();
+        const requestId = createRequestId();
         setSection('AI 协作');
         if (nativeChat) {
           setNativePromptRequest({ id: requestId, prompt, purpose: 'start' });
@@ -328,7 +329,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
           return { ...current, workflow };
         });
         if (nativeChat) {
-          setNativePromptRequest({ id: crypto.randomUUID(), prompt: '/goal pause', purpose: 'pause' });
+          setNativePromptRequest({ id: createRequestId(), prompt: '/goal pause', purpose: 'pause' });
         }
         setNotice({ kind: 'success', text: `版本「${versionNumber}」的漏洞处理流程已暂停` });
         return;
@@ -339,7 +340,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
         return { ...current, workflow };
       });
       if (nativeChat) {
-        setNativePromptRequest({ id: crypto.randomUUID(), prompt, purpose: 'resume' });
+        setNativePromptRequest({ id: createRequestId(), prompt, purpose: 'resume' });
       }
       setNotice({ kind: 'success', text: `版本「${versionNumber}」的漏洞处理流程已继续` });
     } catch (err) {
@@ -387,7 +388,7 @@ export function ProjectDetailPage({ projectId, nativeChat }: ProjectDetailPagePr
       });
       setPatchReviewOpen(false);
       setPatchReviewFeedback('');
-      const requestId = crypto.randomUUID();
+      const requestId = createRequestId();
       setSection('AI 协作');
       if (nativeChat) {
         setNativePromptRequest({ id: requestId, prompt: result.prompt, purpose: 'resume' });
@@ -1011,7 +1012,7 @@ function WorkbenchChat({
 
   useEffect(() => {
     if (failed) return;
-    const requestId = crypto.randomUUID();
+    const requestId = createRequestId();
     const request = new AbortController();
     const timeout = window.setTimeout(() => setFailed(true), 15000);
     const onMessage = (event: MessageEvent) => {

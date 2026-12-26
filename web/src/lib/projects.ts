@@ -10,7 +10,7 @@ export const PIPELINE_STAGES: Array<{
   { value: 'patch_dev', label: '补丁制作', description: '针对漏洞制作修复补丁' },
   { value: 'patch_review', label: '补丁覆盖与阻塞报告', description: '确认补丁覆盖范围、阻塞点与风险评估' },
   { value: 'patch_install', label: '修复漏洞', description: '安装离线补丁包' },
-  { value: 'vuln_verify', label: '漏洞复扫', description: '验证修复和恢复重装结果' },
+  { value: 'vuln_verify', label: '漏洞复扫', description: '验证补丁修复结果' },
   { value: 'release', label: '发布', description: '发布补丁与报告产物' },
 ];
 

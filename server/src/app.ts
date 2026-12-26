@@ -493,6 +493,20 @@ export function createApp(options: AppOptions = {}): AppContext {
     res.clearCookie('vi_workbench', { path: '/' });
   }
 
+  function workbenchAccessAllowed(req: Request): boolean {
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) return false;
+    const origin = req.headers.origin;
+    if (!origin) return true;
+    try {
+      const parsed = new URL(origin);
+      if (req.headers.host && parsed.host === req.headers.host) return true;
+      const configured = process.env.VI_PORTAL_ORIGIN?.trim();
+      return Boolean(configured && parsed.origin === new URL(configured).origin);
+    } catch {
+      return false;
+    }
+  }
+
   const issueSession = (req: Request, res: Response, row: { id: number; username: string }, workbench = false): string => {
     revoke(req, res);
     const token = createToken(row);
@@ -598,7 +612,7 @@ export function createApp(options: AppOptions = {}): AppContext {
     if (workflowNames.first === name) return 'first';
     if (workflowNames.second === name) return 'second';
     if (/恢复重装后复扫|二次复扫|second/i.test(name)) return 'second';
-    if (/首次复扫|first/i.test(name)) return 'first';
+    if (/首次复扫|漏洞复扫|复扫|first/i.test(name)) return 'first';
     if (/初扫|baseline/i.test(name)) return 'baseline';
     return 'other';
   };
@@ -802,8 +816,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(409).json({ error: '用户名已存在' });
       return;
     }
-    if (body.workbench === true && (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '') ||
-        (req.headers.origin && !/^http:\/\/127\.0\.0\.1:\d+$/.test(req.headers.origin)))) {
+    if (body.workbench === true && !workbenchAccessAllowed(req)) {
       res.status(403).json({ error: '工作台仅限本机访问' });
       return;
     }
@@ -827,8 +840,7 @@ export function createApp(options: AppOptions = {}): AppContext {
       res.status(401).json({ error: '用户名或密码错误' });
       return;
     }
-    if (body.workbench === true && (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '') ||
-        (req.headers.origin && !/^http:\/\/127\.0\.0\.1:\d+$/.test(req.headers.origin)))) {
+    if (body.workbench === true && !workbenchAccessAllowed(req)) {
       res.status(403).json({ error: '工作台仅限本机访问' });
       return;
     }

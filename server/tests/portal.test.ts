@@ -859,7 +859,7 @@ test('version stage migration preserves attributed releases and runs only once',
   }
 });
 
-test('managed patch releases require two independent clean scans and the installed archive', async t => {
+test('managed patch releases require one clean rescan and the installed archive', async t => {
   const { execFileSync } = await import('node:child_process');
   const { createHash } = await import('node:crypto');
   const harness = await startHarness();
@@ -939,13 +939,14 @@ test('managed patch releases require two independent clean scans and the install
   assert.equal(run('package', patchFile, hash, coverageName).next, 'coverage');
   assert.equal(run('accept').next, 'install');
   run('install', hash);
-  scan('first', '12', 'low');
+  const rescan = scan('first', '12', 'low');
+  assert.equal(rescan.next, 'ready');
+  const reportFile = rescan.reports.first.name;
+  assert.match(reportFile, /^Nessus-复扫-/);
+  assert.throws(() => run('restore', 'ops-42'));
   assert.throws(() => run('reinstall', hash));
-  run('restore', 'ops-42');
-  assert.throws(() => run('reinstall', 'wrong'));
-  run('reinstall', hash);
+  assert.throws(() => run('second', join(folder, 'result.json')));
   assert.equal((await post('release', ids)).status, 409);
-  const reportFile = scan('second', '13', 'info').reports.second.name;
   const payload = { ...ids, patchFile, reportFile };
   const finalDetail = await detail();
   assert.equal(finalDetail.patchWorkflow.ready, true);
@@ -957,7 +958,7 @@ test('managed patch releases require two independent clean scans and the install
   const phases = finalSummary.reports.map((report: { phase: string }) => report.phase);
   assert.ok(phases.includes('baseline'));
   assert.ok(phases.includes('first'));
-  assert.ok(phases.includes('second'));
+  assert.ok(!phases.includes('second'));
   for (const report of finalSummary.reports) {
     assert.ok(report.file.name);
     assert.match(report.scan.scanDate, /^\d{4}-\d{2}-\d{2}$/);
@@ -1189,12 +1190,7 @@ test('workflow status syncs live progress messages and completes on release', as
   run('install', hash);
   run('started', '42');
   writeResult('42', 'low');
-  run('first', resultPath);
-  run('restore', 'ops-42');
-  run('reinstall', hash);
-  run('started', '43');
-  writeResult('43', 'info');
-  const reportFile = run('second', resultPath).reports.second.name;
+  const reportFile = run('first', resultPath).reports.first.name;
 
   const ready = await status();
   assert.equal(ready.workflow.status, 'running');
@@ -1688,7 +1684,7 @@ test('remediation dashboard snapshot is built from full raw scans and isolated p
     await fetch(base + 'detail?id=' + projectId + '&versionId=' + versionId, { headers })
   ).json()) as { selectedVersionId: string; remediation: RemediationSnapshotDto };
 
-  // Version A: baseline -> patch -> first rescan -> restore/reinstall -> second rescan.
+  // Version A: baseline -> patch -> first rescan.
   const folderA = folderOf(versionA);
   const runA = runnerFor(folderA);
   runA('begin', target);
@@ -1722,12 +1718,6 @@ test('remediation dashboard snapshot is built from full raw scans and isolated p
   assert.equal((runA('accept') as { next: string }).next, 'install');
   runA('install', hash);
   assert.equal(scan(runA, folderA, 'first', '32', [
-    findings(13, 'TLS 弱协议', 'low', 2, { cvss_score: 3.1, plugin_family: 'TLS' }),
-    findings(14, '版本信息泄露', 'info', 1, { cvss_score: 0 }),
-  ]).next, 'restore');
-  runA('restore', 'ops-7');
-  runA('reinstall', hash);
-  assert.equal(scan(runA, folderA, 'second', '33', [
     findings(13, 'TLS 弱协议', 'low', 1, { cvss_score: 3.1, plugin_family: 'TLS' }),
     findings(14, '版本信息泄露', 'info', 2, { cvss_score: 0 }),
   ]).next, 'ready');
@@ -1773,11 +1763,11 @@ test('remediation dashboard snapshot is built from full raw scans and isolated p
   assert.equal(openssl.affectedAsset, target);
   assert.deepEqual(openssl.paths, ['/usr/lib/libssl.so']);
 
-  assert.deepEqual(remediationA.rescans.map(item => item.phase), ['first', 'second']);
-  assert.equal(remediationA.rescans[0]!.phaseLabel, '首次复扫');
+  assert.deepEqual(remediationA.rescans.map(item => item.phase), ['first']);
+  assert.equal(remediationA.rescans[0]!.phaseLabel, '漏洞复扫');
   assert.equal(remediationA.rescans[0]!.total, 3);
-  assert.equal(remediationA.latestRescan?.phase, 'second');
-  assert.equal(remediationA.latestRescan?.phaseLabel, '恢复重装后复扫');
+  assert.equal(remediationA.latestRescan?.phase, 'first');
+  assert.equal(remediationA.latestRescan?.phaseLabel, '漏洞复扫');
   assert.equal(remediationA.latestRescan?.total, 3);
   assert.deepEqual(remediationA.chart, [
     { key: 'critical', label: '严重', initial: 2, rescan: 0 },
@@ -1796,12 +1786,12 @@ test('remediation dashboard snapshot is built from full raw scans and isolated p
   assert.equal(partial.severity, 'low');
   assert.equal(partial.count, 1);
   assert.equal(partial.baselineCount, 4);
-  assert.equal(partial.reason, '补丁仅部分修复：初次扫描 4 个实例，恢复重装后复扫仍有 1 个实例未修复');
+  assert.equal(partial.reason, '补丁仅部分修复：初次扫描 4 个实例，漏洞复扫仍有 1 个实例未修复');
   const fresh = remediationA.unfixed.find(item => item.pluginId === '14')!;
   assert.equal(fresh.severity, 'info');
   assert.equal(fresh.count, 2);
   assert.equal(fresh.baselineCount, 0);
-  assert.equal(fresh.reason, '恢复重装后复扫新发现漏洞，当前补丁未覆盖（2 个实例）');
+  assert.equal(fresh.reason, '漏洞复扫新发现漏洞，当前补丁未覆盖（2 个实例）');
   assert.equal(remediationA.unfixed.reduce((sum, item) => sum + item.count, 0), remediationA.coverage.unfixed);
   assert.equal(remediationA.chart.reduce((sum, item) => sum + item.initial, 0), remediationA.baseline!.total);
   assert.equal(remediationA.chart.reduce((sum, item) => sum + item.rescan, 0), remediationA.latestRescan!.total);

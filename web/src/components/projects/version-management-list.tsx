@@ -65,7 +65,7 @@ function reportDate(report: VersionSummaryReportDto) {
 
 function phaseFromName(name: string): VersionSummaryReportDto['phase'] {
   if (/恢复重装后复扫|二次复扫|second/i.test(name)) return 'second';
-  if (/首次复扫|first/i.test(name)) return 'first';
+  if (/首次复扫|漏洞复扫|复扫|first/i.test(name)) return 'first';
   if (/初扫|baseline/i.test(name)) return 'baseline';
   return 'other';
 }
@@ -115,7 +115,7 @@ function resolveSummary(
 }
 
 function phaseLabel(phase: VersionSummaryReportDto['phase']) {
-  if (phase === 'first') return '首次复扫';
+  if (phase === 'first') return '漏洞复扫';
   if (phase === 'second') return '恢复重装后复扫';
   if (phase === 'baseline') return '初扫';
   return '复扫';
@@ -132,8 +132,12 @@ function pickReports(reports: VersionSummaryReportDto[]) {
     reportDate(a).localeCompare(reportDate(b)) || a.file.name.localeCompare(b.file.name));
   const baseline = sorted.filter(report => report.phase === 'baseline').at(-1);
   const initial = baseline ?? sorted[0];
-  const rescans = sorted
-    .filter(report => report !== initial)
+  const latestByPhase = new Map<VersionSummaryReportDto['phase'], VersionSummaryReportDto>();
+  for (const report of sorted) {
+    if (report === initial) continue;
+    latestByPhase.set(report.phase, report);
+  }
+  const rescans = [...latestByPhase.values()]
     .sort((a, b) => phaseRank(a.phase) - phaseRank(b.phase)
       || reportDate(a).localeCompare(reportDate(b))
       || a.file.name.localeCompare(b.file.name));

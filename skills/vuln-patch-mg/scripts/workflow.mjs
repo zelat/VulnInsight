@@ -17,7 +17,7 @@ if (action !== 'status') {
 }
 const before = existsSync(file) ? readFileSync(file, 'utf8') : '';
 const state = before ? JSON.parse(before) : {};
-const phases = { baseline: '初扫', first: '首次复扫', second: '恢复重装后复扫' };
+const phases = { baseline: '初扫', first: '复扫' };
 const rawDirName = '.vuln-patch-mg-raw';
 const now = () => new Date().toISOString();
 const day = time => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date(time));
@@ -122,7 +122,7 @@ function recordReport() {
   if (!valid) return action;
   if (action === 'baseline') return 'report';
   if (blocking > 0) return 'package';
-  return action === 'first' ? 'restore' : 'ready';
+  return 'ready';
 }
 
 async function advance() {
@@ -186,19 +186,14 @@ async function advance() {
     delete state.installed;
     return 'coverage';
   }
-  if (action === 'install' || action === 'reinstall') {
+  if (action === 'install') {
     check(state.patchReview?.status === 'accepted' && state.patchReview.patch === state.patch?.name,
       '补丁尚未确认接收，请先在补丁制作完成确认弹窗中确认或退回补丁制作');
     requireCoverageReport();
     check(arg === state.patch.hash, '目标安装包的 SHA-256 与制包记录不符');
     await verifyPackage(state.patch.name, arg);
-    state[action === 'install' ? 'installed' : 'reinstalled'] = { at: now(), hash: arg };
-    return action === 'install' ? 'first' : 'second';
-  }
-  if (action === 'restore') {
-    check(arg?.trim(), '需要运维恢复确认记录编号');
-    state.restoration = { reference: arg.trim(), at: now() };
-    return 'reinstall';
+    state.installed = { at: now(), hash: arg };
+    return 'first';
   }
   throw Error('当前流程已完成或操作无效');
 }

@@ -36,7 +36,14 @@ export function apply(ctx) {
       },
     });
   });
-  const login = process.env.VI_PORTAL_ORIGIN + '/?workbench=1';
+  const portalOrigin = process.env.VI_PORTAL_ORIGIN?.trim().replace(/\/$/, '');
+  const portalPort = Number(process.env.PORT || 8787);
+  function loginLocation(request) {
+    if (portalOrigin) return portalOrigin + '/?workbench=1';
+    const host = request.headers.host || '';
+    const hostname = host.replace(/:\d+$/, '') || '127.0.0.1';
+    return `http://${hostname}:${portalPort}/?workbench=1`;
+  }
   const lookup = db.prepare(`
     SELECT s.user_id, u.is_admin FROM portal_sessions s JOIN portal_users u ON u.id = s.user_id
     WHERE s.workbench_hash = ? AND s.expires_at > ?
@@ -64,7 +71,7 @@ export function apply(ctx) {
   });
   ctx.on('webserver/request', async (req, res, next) => {
     if (req.method === 'GET' && req.url?.split('?')[0] === '/' && !session(req)) {
-      res.writeHead(303, { Location: login, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+      res.writeHead(303, { Location: loginLocation(req), 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
       res.end();
       return;
     }
